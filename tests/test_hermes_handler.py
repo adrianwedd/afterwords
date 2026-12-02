@@ -241,8 +241,13 @@ def test_hook_session_identity_routes_concurrent_projects(tmp_path, monkeypatch)
         con.execute("insert into sessions values ('first-id', ?, 1)", (str(first),))
         con.execute("insert into sessions values ('second-id', ?, 9999999999)", (str(second),))
     monkeypatch.setattr(mod, "STATE_DB", db)
-    assert mod.resolve_voice({"session_id": "first-id"}) == "worf"
-    assert mod.resolve_voice({"session_id": "second-id"}) == "galadriel"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir(exist_ok=True)
+    first_voice = mod.resolve_voice({"session_id": "first-id"})
+    second_voice = mod.resolve_voice({"session_id": "second-id"})
+    assert first_voice["voice"] == "worf" and first_voice["source"] == "project"
+    assert second_voice["voice"] == "galadriel" and second_voice["source"] == "project"
     # No identity means no project guess, even though one session is newest.
-    monkeypatch.setattr(mod, "GLOBAL_AFTERWORDS", tmp_path / "absent")
-    assert mod.resolve_voice({}) is None
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir(exist_ok=True)
+    assert mod.resolve_voice({})["voice"] == ""

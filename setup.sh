@@ -631,6 +631,14 @@ print('ATTEMPTS=' + shlex.quote(str(d.get('attempts', 0))))
         VOICE=$(curl -s --max-time 2 "${TTS_URL%/synthesize}/health" 2>/dev/null \
             | python3 -c "import sys,json; print(json.load(sys.stdin).get('default_voice',''))" 2>/dev/null || true)
     fi
+
+    # `voice: none` is a declaration (a functional role with no persona): do
+    # not synthesise, do not archive, do not play. Never demote it to the
+    # server default -- an unvoiced role speaking in someone else's voice is
+    # the identity defect this guard exists to prevent.
+    case "${VOICE:-}" in
+        none|NONE) rm -f "$ITEM"; continue ;;
+    esac
     # Voice is passed via curl --data-urlencode (no pre-encoding needed).
     :
 

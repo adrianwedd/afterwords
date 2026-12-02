@@ -128,6 +128,19 @@ esac
 # silently spoke with the default profile's voice (Vixen as seven-of-nine,
 # 2026-10-15). An unresolved voice is a configuration error and fails visibly.
 VOICE="$CONFIG_VOICE"
+# `voice: none` is a declaration (a functional role with no persona), not a
+# missing value. There is no honest artifact for it: Hermes requires a
+# non-empty file, and writing silence would be the placeholder lie. Refuse
+# visibly and leave a diagnostic; callers must not route an unvoiced role here.
+if [ "$VOICE" = "none" ]; then
+    printf 'afterwords: profile "%s" declares voice: none — no speech is defined for this agent\n' \
+        "$PROFILE" >&2
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    printf '%s profile=%s voice=none platform=%s outcome=skipped:voice-none pid=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$PROFILE" "${HERMES_SESSION_PLATFORM:-}/$DELIVERY" "$$" \
+        >> "$PROFILE_HOME/logs/afterwords-command.log" 2>/dev/null || true
+    exit 3
+fi
 if [ -z "$VOICE" ]; then
     printf 'afterwords: no voice configured for Hermes profile "%s" (%s): set tts.providers.afterwords.voice and keep {voice} in the command template — refusing to fall back to another voice\n' \
         "$PROFILE" "$PROFILE_HOME/config.yaml" >&2

@@ -86,6 +86,11 @@ import sys, json
 d = json.load(sys.stdin)
 print(d.get('chat_id', '') or d.get('extra', {}).get('chat_id', ''))
 " 2>/dev/null || true)
+SESSION_ID=$(printf '%s' "$PAYLOAD" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+print(d.get('session_id', '') or d.get('extra', {}).get('session_id', ''))
+" 2>/dev/null || true)
 
 # Direct CLI can share a config with a gateway native hook. Select the shell
 # scope explicitly to avoid duplicate local playback or external delivery.
@@ -205,51 +210,116 @@ if ! curl -s --max-time 2 "$AFTERWORDS_HEALTH" > /dev/null 2>&1; then
 fi
 
 # ── Resolve voice ──────────────────────────────────────────────────────────
-# Priority: project .afterwords (agent key → default:) → global ~/.afterwords (agent key → default:) → server default
-resolve_voice() {
-# Voice key follows the firing profile (payload "profile", resolved by the
-# gateway at fire time). The default profile speaks as the "hermes" agent;
-# named profiles (vixen, ...) use their own key, falling back to hermes.
-    local agent="$PROFILE"
-    case "$agent" in ""|"default"|"hermes") agent="hermes" ;;
-    esac
-
-    local voice=""
-    local aw_file=""
-
-    # CWD from payload, then pwd, then home
-    local cwd="${CWD:-$(pwd)}"
-    if [ -n "$cwd" ] && [ -f "${cwd}/.afterwords" ]; then
-        aw_file="${cwd}/.afterwords"
-    elif [ -f "$HOME/.afterwords" ]; then
-        aw_file="$HOME/.afterwords"
-    fi
-
-    if [ -n "$aw_file" ] && grep -q ':' "$aw_file" 2>/dev/null; then
-        voice=$(awk -v agent="$agent" '
-            function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-            {
-                pos = 0
-                for (i = 1; i <= length($0); i++) {
-                    if (substr($0, i, 1) == ":") pos = i
-                }
-                if (!pos) next
-                key = trim(substr($0, 1, pos - 1))
-                val = trim(substr($0, pos + 1))
-                if (agent != "" && key == agent) { print val; found = 1; exit }
-                if (key == "default" && fallback == "") fallback = val
-            }
-            END { if (!found && fallback != "") print fallback }
-        ' "$aw_file" 2>/dev/null)
-    elif [ -n "$aw_file" ]; then
-        voice=$(grep -v '^[[:space:]]*$\|^[[:space:]]*#' "$aw_file" | head -1 | tr -d '[:space:]' 2>/dev/null || true)
-    fi
-
-    echo "${voice}"
+# ONE implementation, shared with the gateway hook: repo-root
+# `voice_resolution.py`. It owns the precedence (project .afterwords agent key
+# → profile config voice → global ~/.afterwords → [non-FFAI only] default:),
+# the runtime-profile ↔ organisational-agent mapping, and the fail-closed rule
+# for named agents. Do not re-derive any of that here.
+#
+# Exact session id → declared cwd, read-only. The payload `cwd` is Hermes'
+# TERMINAL_CWD ('.' for a profile whose terminal.cwd is relative), so it is
+# often the profile home rather than the project the work happened in.
+session_cwd() {
+    [ -n "${SESSION_ID:-}" ] || return 0
+    local db="${HERMES_HOME:-$HOME/.hermes}/state.db"
+    [ -f "$db" ] || return 0
+    command -v sqlite3 >/dev/null 2>&1 || return 0
+    local session_hex
+    session_hex=$(printf '%s' "$SESSION_ID" | od -An -tx1 | tr -d ' \n')
+    [ -n "$session_hex" ] || return 0
+    sqlite3 -readonly "$db" \
+        "select cwd from sessions where id = cast(X'$session_hex' as text) and cwd is not null and cwd <> '' limit 1" \
+        2>/dev/null || true
 }
 
-VOICE="${AFTERWORDS_VOICE:-$(resolve_voice)}"
+# The project the turn actually ran in: an explicit payload cwd that carries a
+# .afterwords, else the exact session's declared cwd if it carries one, else
+# nothing (the resolver then uses profile/global casting).
+project_dir() {
+    local candidate="${CWD:-}"
+    if [ -n "$candidate" ] && [ -f "${candidate}/.afterwords" ]; then
+        printf '%s' "$candidate"
+        return 0
+    fi
+    if [ -n "${SESSION_ID:-}" ]; then
+        candidate="$(session_cwd)"
+        if [ -n "$candidate" ] && [ -f "${candidate}/.afterwords" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+# Same resolution as the strip/chunk helpers: repo copy first, then the
+# setup.sh-installed shim dir. Never guess a voice without the canonical module.
+VOICE_RESOLVER=""
+if [ -n "$AFTERWORDS_REPO_ROOT" ] && [ -f "$AFTERWORDS_REPO_ROOT/voice_resolution.py" ]; then
+    VOICE_RESOLVER="$AFTERWORDS_REPO_ROOT/voice_resolution.py"
+elif [ -f "$HOME/.claude/hooks/voice_resolution.py" ]; then
+    VOICE_RESOLVER="$HOME/.claude/hooks/voice_resolution.py"
+fi
+PROFILE_HOME="${HERMES_HOME:-$HOME/.hermes}"
+VOICE_LOG="$PROFILE_HOME/logs/afterwords-voice.log"
+
+if [ ! -f "$VOICE_RESOLVER" ]; then
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    printf '%s profile=%s outcome=skipped:resolver-missing path=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "$VOICE_RESOLVER" \
+        >> "$VOICE_LOG" 2>/dev/null || true
+    exit 0
+fi
+
+RESOLUTION=$(python3 "$VOICE_RESOLVER" --profile "${PROFILE:-}" \
+    --project "$(project_dir)" --config "$PROFILE_HOME/config.yaml" --json 2>/dev/null || true)
+VOICE=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print(json.load(sys.stdin).get('voice', ''))" 2>/dev/null || true)
+VOICE_SOURCE=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print(json.load(sys.stdin).get('source', ''))" 2>/dev/null || true)
+VOICE_SILENT=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print('1' if json.load(sys.stdin).get('silent') else '')" 2>/dev/null || true)
+VOICE_REASON=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print(json.load(sys.stdin).get('reason', ''))" 2>/dev/null || true)
+
+# An explicit AFTERWORDS_VOICE still wins for manual runs; it is never a
+# fallback for an unresolved identity.
+if [ -n "${AFTERWORDS_VOICE:-}" ]; then
+    VOICE="$AFTERWORDS_VOICE"
+    VOICE_SOURCE="env"
+    VOICE_SILENT=""
+    [ "$VOICE" = "none" ] && VOICE_SILENT=1
+fi
+
+# `voice: none` is a declaration (a functional role with no persona): synthesise
+# nothing. Never demote it to the file's default voice.
+if [ -n "$VOICE_SILENT" ] || [ "${VOICE:-}" = "none" ]; then
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    printf '%s profile=%s source=%s outcome=silent:voice-none reason=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "${VOICE_SOURCE:-}" "$VOICE_REASON" \
+        >> "$VOICE_LOG" 2>/dev/null || true
+    exit 0
+fi
+
+# A named agent with no casting must not speak in somebody else's voice. Any
+# other profile keeps the historical behaviour (server default) when nothing
+# declares a voice.
+if [ -z "$VOICE" ]; then
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    case "${PROFILE:-}" in
+        ffai-*)
+            printf '%s profile=%s source=%s outcome=skipped:unresolved reason=%s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "${VOICE_SOURCE:-}" "$VOICE_REASON" \
+                >> "$VOICE_LOG" 2>/dev/null || true
+            exit 0
+            ;;
+        *)
+            printf '%s profile=%s source=%s outcome=server-default reason=%s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "${VOICE_SOURCE:-}" "$VOICE_REASON" \
+                >> "$VOICE_LOG" 2>/dev/null || true
+            ;;
+    esac
+fi
+
 VOICE_PARAM=""
 if [ -n "$VOICE" ]; then
     VOICE_ENC=$(python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))" "$VOICE" 2>/dev/null || echo "")

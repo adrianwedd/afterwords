@@ -332,23 +332,42 @@ def _project_dir(context: dict) -> str:
     return ""
 
 
-def resolve_voice(context: dict) -> str | None:
-    """Resolve voice from .afterwords files."""
-    cwd = _project_dir(context)
-    if cwd:
-        project_aw = Path(cwd) / ".afterwords"
-        voice = _read_afterwords(project_aw, HERMES_AGENT)
-        if voice:
-            log.info("Voice resolved from project .afterwords: %s (agent=%s, cwd=%s)", voice, HERMES_AGENT, cwd)
-            return voice
+def _profile_name() -> str:
+    """Runtime profile identity of the process serving this hook.
 
-    voice = _read_afterwords(GLOBAL_AFTERWORDS, HERMES_AGENT)
-    if voice:
-        log.info("Voice resolved from global ~/.afterwords: %s (agent=%s)", voice, HERMES_AGENT)
-        return voice
+    Never derived from a directory guess: HERMES_HOME is the profile home the
+    gateway was launched with, and the profile name is preserved verbatim so it
+    can be reported separately from the organisational agent it maps to.
+    """
+    home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
+    home = home.rstrip("/")
+    if "/profiles/" in home:
+        return home.rsplit("/", 1)[-1]
+    return "default"
 
-    log.info("No .afterwords match, using server default voice")
-    return None
+
+def resolve_voice(context: dict) -> dict:
+    """Resolve voice via the canonical shared resolver (repo-root module).
+
+    Returns the resolver's record: {profile, agent, voice, source, silent,
+    reason}. A named agent (``ffai-*``) with no casting resolves UNRESOLVED and
+    must not borrow the global default; the caller treats that as silence.
+    """
+    profile = str(context.get("profile", "") or "") or _profile_name()
+    project = _project_dir(context)
+    config = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "config.yaml"
+    fn, source = _canonical("voice_resolution.py", "resolve")
+    if fn is None:
+        # Never guess a voice when the shared resolver is unreachable: speaking
+        # in another agent's voice is the defect this module exists to prevent.
+        log.warning("canonical voice_resolution.py unresolved (%s) — not speaking", source)
+        return {"profile": profile, "agent": profile, "voice": "", "source": "unresolved",
+                "silent": False, "reason": f"resolver unresolved: {source}"}
+    record = fn(profile=profile, project_dir=project, config_path=config)
+    log.info("voice resolution: profile=%s agent=%s voice=%s source=%s silent=%s (%s)",
+             record["profile"], record["agent"], record["voice"] or "-",
+             record["source"], record["silent"], record["reason"])
+    return record
 
 
 def _read_afterwords(path: Path, agent: str) -> str | None:
@@ -438,8 +457,16 @@ async def handle(event_type: str, context: dict) -> None:
         log.info("Afterwords server not reachable: %s", e)
         return
 
-    # Resolve voice from .afterwords files
-    voice = resolve_voice(context)
+    # Resolve voice via the canonical shared resolver
+    resolution = resolve_voice(context)
+    if resolution["silent"]:
+        log.info("voice=none for profile=%s — synthesising nothing", resolution["profile"])
+        return
+    voice = resolution["voice"] or None
+    if not voice and resolution["profile"].startswith("ffai-"):
+        log.warning("unresolved casting for named agent %s (%s) — not speaking",
+                    resolution["profile"], resolution["reason"])
+        return
 
     # Prepare text
     clean_text = strip_markdown(response)
