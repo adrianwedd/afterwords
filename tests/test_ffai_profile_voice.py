@@ -31,8 +31,6 @@ SHELL_HOOK = Path(os.environ.get(
 STRIP_MODULE = REPO / "strip_markdown.py"
 CHUNKS_MODULE = REPO / "chunks.py"
 RESOLVER_MODULE = REPO / "voice_resolution.py"
-PROJECT = "/Users/adrian/repos/failure-first-embodied-ai"
-
 PROJECT_FILE = (
     "hermes: seven-of-nine\n"
     "default: the-doctor\n"
@@ -200,7 +198,8 @@ def test_ffai_profile_speaks_as_its_bare_agent_slug(tmp_path):
     """Profile `ffai-bill-potts` must use the roster key `bill-potts`."""
     voices, result, _ = _run_hook(
         tmp_path, profile="ffai-bill-potts", cwd=str(tmp_path / "not-the-project"),
-        session_id="s1", project_afterwords=PROJECT_FILE, session_cwd=PROJECT,
+        session_id="s1", project_afterwords=PROJECT_FILE,
+        session_cwd=str(tmp_path / "project"),
     )
     assert result.returncode == 0, result.stderr
     assert set(voices) == {"bill-potts"}, f"spoke as {set(voices)} instead of bill-potts"
@@ -210,7 +209,8 @@ def test_ffai_profile_resolves_project_from_the_exact_session(tmp_path):
     """A payload cwd with no .afterwords must not demote the agent."""
     voices, result, _ = _run_hook(
         tmp_path, profile="ffai-clara-oswald", cwd=str(tmp_path),
-        session_id="s2", project_afterwords=PROJECT_FILE, session_cwd=PROJECT,
+        session_id="s2", project_afterwords=PROJECT_FILE,
+        session_cwd=str(tmp_path / "project"),
     )
     assert result.returncode == 0, result.stderr
     assert set(voices) == {"clara-oswald"}, f"spoke as {set(voices)}"
@@ -243,12 +243,17 @@ def test_unresolved_named_agent_is_silent_with_diagnostic(tmp_path):
 
 def test_roster_agent_with_voice_none_is_silent(tmp_path):
     """`voice: none` means no persona — never borrow the default voice."""
-    voices, result, _ = _run_hook(
+    voices, result, parts = _run_hook(
         tmp_path, profile="ffai-site-and-social-operator", cwd=str(tmp_path),
-        session_id="s4", project_afterwords=PROJECT_FILE, session_cwd=PROJECT,
+        session_id="s4", project_afterwords=PROJECT_FILE,
+        session_cwd=str(tmp_path / "project"),
     )
     assert result.returncode == 0, result.stderr
     assert voices == [], f"an unvoiced role spoke as {set(voices)}"
+    log = Path(parts["profile_home"]) / "logs" / "afterwords-voice.log"
+    text = log.read_text()
+    assert "silent:voice-none" in text
+    assert "skipped:unresolved" not in text
 
 
 def test_default_profile_still_speaks_as_hermes(tmp_path):

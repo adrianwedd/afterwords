@@ -32,7 +32,10 @@ def git_apply(cwd, patch, *, reverse=False, include=None):
     """
     cwd = Path(cwd)
     env = {**os.environ, 'GIT_CEILING_DIRECTORIES': str(cwd.resolve().parent)}
-    cmd = ['git', 'apply', '--unsafe-paths']
+    # Compatibility patches may use zero-context hunks.  The manifest binds every
+    # input and output byte, so accepting those hunks does not weaken source
+    # custody: an unrecognised base is rejected before git sees the patch.
+    cmd = ['git', 'apply', '--unsafe-paths', '--unidiff-zero']
     if reverse:
         cmd.append('-R')
     if include:
@@ -82,11 +85,25 @@ def main():
     parser.add_argument('--hermes-root', type=Path, required=True)
     parser.add_argument('--out', type=Path, help='stage into this new directory')
     parser.add_argument('--check', action='store_true', help='verify the installed bridge instead')
-    parser.add_argument('--variant', choices=['m5', 'studio'], default='m5')
+    parser.add_argument('--variant', choices=['auto', 'm5', 'studio'], default='auto')
     args = parser.parse_args()
     if bool(args.out) == args.check:
         parser.error('give exactly one of --out or --check')
     repo = Path(__file__).resolve().parents[1]
+    if args.variant == 'auto':
+        candidates = []
+        for candidate in ('m5', 'studio'):
+            candidate_stem = ('native-command-playback'
+                              + ('-studio' if candidate == 'studio' else ''))
+            candidate_manifest = json.loads(
+                (repo/'hermes/patches'/f'{candidate_stem}.json').read_text())
+            if all((args.hermes_root/rel).is_file()
+                   for rel in candidate_manifest['files']):
+                candidates.append(candidate)
+        if len(candidates) != 1:
+            parser.error('cannot select a unique Hermes source layout; '
+                         f'compatible layouts: {candidates or "none"}; give --variant explicitly')
+        args.variant = candidates[0]
     stem = 'native-command-playback' + ('-studio' if args.variant == 'studio' else '')
     manifest = json.loads((repo/'hermes/patches'/f'{stem}.json').read_text())
     patch = repo/'hermes/patches'/f'{stem}.patch'

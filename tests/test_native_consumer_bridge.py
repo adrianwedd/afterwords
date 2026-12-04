@@ -18,6 +18,11 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
 
+def _manifest(variant):
+    suffix = '-studio' if variant == 'studio' else ''
+    return json.loads((REPO/f'hermes/patches/native-command-playback{suffix}.json').read_text())
+
+
 def test_ownership_does_not_leak_between_callers():
     def check(native):
         if native:
@@ -138,11 +143,23 @@ from types import SimpleNamespace
 root, sp, staged, directory, mode = sys.argv[1:]
 sys.path[:0] = [staged, root, sp]
 import afterwords_native as bridge
-from tools import voice_mode
-spec = importlib.util.spec_from_file_location('tools.tts_command_provider', Path(staged)/'tools/tts_command_provider.py')
+modern = (Path(staged)/'speech/command_provider.py').is_file()
+if modern:
+    from speech.voice import mode as voice_mode
+    provider_name = 'speech.command_provider'
+    provider_path = Path(staged)/'speech/command_provider.py'
+    speaker_name = 'speech.synthesis.speaker'
+    speaker_path = Path(staged)/'speech/synthesis/speaker.py'
+else:
+    from tools import voice_mode
+    provider_name = 'tools.tts_command_provider'
+    provider_path = Path(staged)/'tools/tts_command_provider.py'
+    speaker_name = 'tools.tts_tool_speaker'
+    speaker_path = Path(staged)/'tools/tts_tool_speaker.py'
+spec = importlib.util.spec_from_file_location(provider_name, provider_path)
 provider = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(provider)
-spec = importlib.util.spec_from_file_location('tools.tts_tool_speaker', Path(staged)/'tools/tts_tool_speaker.py')
+spec = importlib.util.spec_from_file_location(speaker_name, speaker_path)
 speaker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(speaker)
 directory = Path(directory)
@@ -186,9 +203,11 @@ print(json.dumps({'mode':mode,'syntheses':len(calls),'playback_calls':len(plays)
 @pytest.mark.parametrize('variant', ['m5', 'studio'])
 def test_preparation_refuses_source_drift_without_creating_output(tmp_path, variant):
     root = tmp_path/'hermes'
-    (root/'tools').mkdir(parents=True)
-    source = root/'tools/tts_command_provider.py'
-    source.write_text('# unrelated or concurrently changed source\n')
+    manifest = _manifest(variant)
+    for rel in manifest['files']:
+        source = root/rel
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text('# unrelated or concurrently changed source\n')
     output = tmp_path/'staged'
     result = subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                              '--variant', variant, '--hermes-root', str(root), '--out', str(output)],
@@ -196,7 +215,8 @@ def test_preparation_refuses_source_drift_without_creating_output(tmp_path, vari
     assert result.returncode == 2
     assert 'installed source changed' in result.stderr
     assert not output.exists()
-    assert source.read_text() == '# unrelated or concurrently changed source\n'
+    assert all((root/rel).read_text() == '# unrelated or concurrently changed source\n'
+               for rel in manifest['files'])
 
 
 @pytest.mark.parametrize('pid_file', [False, True])
@@ -227,18 +247,23 @@ def _stage_sandbox(tmp_path, staged, root):
     Mirror each package as symlinks to the installed tree and replace just the staged files.
     """
     sandbox = tmp_path/'sandbox'
-    patched = {rel for rel in
-               ('tools/tts_command_provider.py', 'tools/tts_tool_speaker.py',
-                'hermes_cli/cli_voice_mixin.py', 'hermes_cli/voice.py')}
-    for package in ('tools', 'hermes_cli'):
-        (sandbox/package).mkdir(parents=True)
-        for child in (root/package).iterdir():
-            link = sandbox/package/child.name
-            rel = f'{package}/{child.name}'
-            if rel in patched:
-                link.write_bytes((staged/rel).read_bytes())
+    manifest = json.loads((staged/'preparation.json').read_text())
+    patched = set(manifest['files'])
+    packages = {Path(rel).parts[0] for rel in patched}
+    for package in packages:
+        for child in (root/package).rglob('*'):
+            if '__pycache__' in child.parts:
+                continue
+            relative = child.relative_to(root)
+            target = sandbox/relative
+            if child.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif relative.as_posix() in patched:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((staged/relative).read_bytes())
             else:
-                link.symlink_to(child)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(child)
     return sandbox
 
 
@@ -319,13 +344,17 @@ root, staged, sp = sys.argv[1:4]
 sys.path[:0] = [staged, root, sp]
 import types
 sys.modules['afterwords_native'] = None
-from tools import tts_tool_speaker as speaker
+try:
+    from speech.synthesis import speaker
+    from speech.voice import mode as voice_mode
+except ImportError:
+    from tools import tts_tool_speaker as speaker
+    from tools import voice_mode
 calls = {'synth': 0, 'play': 0}
 def tool(**kwargs):
     calls['synth'] += 1
     return json.dumps({'success': True, 'file_path': kwargs['output_path']})
 speaker._origin = lambda: SimpleNamespace(text_to_speech_tool=tool)
-import tools.voice_mode as voice_mode
 def play(path):
     calls['play'] += 1
     return True
@@ -369,7 +398,7 @@ def test_preparation_stages_over_a_superseded_installation(tmp_path):
     staged = tmp_path/'staged'
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
-    manifest = json.loads((REPO/'hermes/patches/native-command-playback.json').read_text())
+    manifest = json.loads((staged/'preparation.json').read_text())
     for rel, hashes in manifest['files'].items():
         import hashlib
         assert hashlib.sha256((staged/rel).read_bytes()).hexdigest() == hashes['after_sha256']
@@ -385,7 +414,8 @@ def test_check_reports_current_superseded_and_changed(tmp_path):
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
     fake = tmp_path/'fake-root'
-    for rel in json.loads((REPO/'hermes/patches/native-command-playback.json').read_text())['files']:
+    manifest = json.loads((staged/'preparation.json').read_text())
+    for rel in manifest['files']:
         (fake/rel).parent.mkdir(parents=True, exist_ok=True)
         (fake/rel).write_bytes((staged/rel).read_bytes())
     (fake/'afterwords_native.py').write_bytes((staged/'afterwords_native.py').read_bytes())

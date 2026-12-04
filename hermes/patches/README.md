@@ -84,16 +84,19 @@ messages or establish acoustic acceptance. The patch is maintained here as an
 explicit local compatibility dependency, not an upstream Hermes release claim.
 Applying it is part of the final runtime approval, not preparation.
 
-The `--variant studio` patch/manifest targets Studio's earlier Hermes base
-(`b53c2f6`). The default variant targets the four files as they stand from
-Hermes `08a79ff`; when a host's files match its before-hashes, use the default
-variant there. Preparation refuses a mismatch either way. Neither variant updates the Hermes
-repository, discards its dirty changes or changes profile configuration. Stage
-against the exact target host and recheck all hashes at application. Studio's
-legacy command also needs `{voice}` plus an explicit provider voice before the
-Afterwords source transition; its currently effective global selection is
-`seven-of-nine`. Keep the standard 7860 route.
+The preparer defaults to `--variant auto` and selects a variant only when exactly
+one recorded file layout exists on the target. The historical M5 manifest keeps
+the pre-`speech/` layout at Hermes `ae2a81c`; the Studio manifest targets exact
+Hermes v0.23.6 commit `a6d60eda2aa`, where the command runner and synchronous
+speaker moved to `speech/command_provider.py` and
+`speech/synthesis/speaker.py`. Both are revision 3 and carry the same guarded
+fail-before-audio contract. Give `--variant m5` or `--variant studio` only when
+auditing a known layout explicitly.
 
-The studio variant remains at revision 1 (no guard): its base files are not on
-this host, so it cannot be regenerated or hash-checked here. Do not treat the two
-variants as interchangeable.
+Layout selection is not source acceptance. Every chosen file must still match a
+recorded pristine/current/superseded hash, and preparation refuses anything
+else. Neither variant updates the Hermes repository, discards its dirty changes,
+installs the staged files, or changes profile configuration. Stage against the
+exact target host and recheck all hashes at application. Do not treat M5 and
+Studio compatibility as interchangeable: Studio v0.23.6 is verified here;
+current M5 source remains a separate readback gate.
