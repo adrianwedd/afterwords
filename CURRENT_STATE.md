@@ -43,31 +43,38 @@ existing custody. The October findings note was reconciled into `docs/history/`
 as dated evidence. A dirty canonical checkout is therefore not permission to
 clean it.
 
-## Current Studio state (reconciliation in progress, 5 December 2026)
+## Current Studio state (accepted operationally, 5 December 2026)
 
 - Studio Hermes is commit `a6d60eda2aa6d0bf59189a79647ca8e35600a141`.
-  Revision 4 of the five-file native bridge plus helper was installed and read
-  back; revision 5 adds owner-token playback arbitration and must be installed
-  and accepted from the final candidate before this reconciliation is closed.
+  Revision 6 of the five-file native bridge plus helper is installed, hash
+  current, loaded after gateway restart, and protected by exact owner-token and
+  lock-inode arbitration.
 - The native hook was installed transactionally with a retained rollback and
-  loaded after a healthy gateway restart. Its final revision is still subject
-  to the exact-head acceptance run.
-- Managed Claude, Codex, AGy and OpenCode runtime files have been installed.
-  Source tests are evidence for their contracts, not proof that every live
-  client has completed an end-to-end turn.
-- The feed scheduler was deliberately unloaded during reconciliation. A
+  loaded after a healthy gateway restart. Installed sentence-route capture
+  produced both requested artifacts without physical playback, and the
+  audible/muted/stale-lease verifier observed 1/0/1 player calls with no leaked
+  lease. This is runtime evidence, not a human acoustic judgement.
+- Managed Claude, Codex, AGy and OpenCode runtime files are installed and match
+  source, including the canonical casting resolver. An isolated packaged-runtime
+  test proves both named AGy casting and fail-closed `voice: none` behaviour.
+- Qwen 0.6B is ready with 198 loaded voices. A real Seven-of-Nine HTTP synthesis
+  produced a 5.36-second, 24 kHz PCM artifact. A real muted Hermes one-shot turn
+  archived its complete 713-character response as two valid MP3 chunks.
+- A
   hash-bound, mode-private receipt excluded 4,356 stale logical groups without
   sending them; no historical backlog was bulk-notified. Six transcript-only
-  Hermes groups remain preserved and are not delivery-eligible.
-- The server launchd job is downloading its pinned Qwen model after the local
-  cache was incomplete. Do not claim operational synthesis until `/health` and
-  a real output artifact have passed after that download.
+  Hermes groups remain preserved, separately hash-receipted, and are not
+  delivery-eligible. The minute scheduler is loaded and exits zero.
+- Exactly one fresh QA group was accepted by the configured Telegram CLI path,
+  with byte-bound attempt state and logical/per-target success markers. This
+  proves local CLI acceptance, not that a human opened or heard the message.
 - M5 is explicitly deferred by the operator because it is on another network.
   Studio evidence must not be generalized to M5.
 
-The proposed Hermes installation and rollback are in
+The installation and rollback record is in
 [`docs/operations/installed-runtime-plan.md`](docs/operations/installed-runtime-plan.md).
-No installation or restart is implied by source preparation.
+The acceptance summary is in
+[`docs/qa/2026-12-05-studio-reconciliation.md`](docs/qa/2026-12-05-studio-reconciliation.md).
 
 ## Acceptance layers
 

@@ -1,7 +1,7 @@
 # Studio installed-runtime reconciliation
 
-Status: active reconciliation on 5 December 2026. M5 is explicitly deferred by
-the operator and has no acceptance claim in this document.
+Status: Studio transition completed on 5 December 2026. M5 is explicitly
+deferred by the operator and has no acceptance claim in this document.
 
 Current receipts and rollback material are under the repository's ignored
 `var/reconciliation/2026-12-05-studio/` tree and the hook installer's private
@@ -56,9 +56,10 @@ new unrelated Hermes changes and the candidate files in the custody root.
 
 ## Managed agent integrations
 
-`setup.sh --integrations` has installed the current managed runtime for detected
-Claude, Codex, AGy and OpenCode surfaces. Final acceptance must read back the
-installed bytes and exercise AGy and Hermes independently. Global and
+`setup.sh --integrations` installed the current managed runtime for detected
+Claude, Codex, AGy and OpenCode surfaces. Readback matches source, including
+`voice_resolution.py`; AGy independently reviewed the change and its packaged
+worker test exercises both named casting and deliberate silence. Global and
 per-session watchers must never own the same event simultaneously.
 
 Each later installation needs its own source/registration/runtime/queue/playback
@@ -80,10 +81,11 @@ narrative did not describe the current Studio installation. Completed actions:
    Backup filename inventories are being used to determine what existed; absence
    is not being rewritten as delivery.
 
-Before reloading the scheduler: require a zero-send dry run, install/read back
-the final sender source, then allow exactly one fresh, recognisable acceptance
-item. Confirm its attempt journal and target marker before leaving the minute
-schedule enabled. A zero CLI exit proves CLI acceptance, not remote listening.
+The pre-activation dry run showed exactly one fresh, recognisable QA group and
+no historical send candidates. The scheduled launchd run sent that one group,
+exited zero, wrote its byte-bound attempt journal and logical/Telegram success
+markers, and left no in-flight marker. A post-run dry run showed no eligible
+sends. The minute schedule is enabled. CLI acceptance is not remote listening.
 
 Each external target gets a durable, byte-bound attempt journal and in-flight
 marker before `hermes send`, then a success marker immediately after confirmed
