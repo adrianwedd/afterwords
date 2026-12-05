@@ -129,3 +129,10 @@ index f603b33..f3f88e3 100644
 @@ -151 +174 @@ class _SyncSentencePipeline:
 -                    play_audio_file(tmp_path)
 +                    _afterwords_bridge().native_playback(play_audio_file, tmp_path)
+diff --git a/gateway/run_turn_persistence.py b/gateway/run_turn_persistence.py
+index c3e0721..631428b 100644
+--- a/gateway/run_turn_persistence.py
++++ b/gateway/run_turn_persistence.py
+@@ -299 +299 @@ class RunTurnPersistenceMixin:
+-            **hook_ctx, "response": (response or "")[:500], "model": agent_result.get("model", ""),
++            **hook_ctx, "response": response or "", "model": agent_result.get("model", ""),

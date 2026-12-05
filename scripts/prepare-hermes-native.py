@@ -71,12 +71,42 @@ def base_from_installed(root, rel, hashes, patch):
 
 
 def resolve_base(root, rel, hashes, patch, parser):
-    base = base_from_git(root, rel, hashes['before_sha256'])
-    if base is None:
-        base = base_from_installed(root, rel, hashes, patch)
+    installed_path = root / rel
+    if not installed_path.is_file():
+        parser.error(f'installed source missing: {rel}')
+    # Live bytes are the custody boundary.  Never hide a user-owned dirty edit
+    # by reading the pristine blob from HEAD first.
+    live_digest = sha256(installed_path)
+    recognised = {
+        hashes['before_sha256'], hashes['after_sha256'], hashes.get('previous_after_sha256'),
+    }
+    if live_digest not in recognised:
+        parser.error(f'installed source changed: {rel}; preserve the live edit and rebase explicitly')
+    base = base_from_installed(root, rel, hashes, patch)
     if base is None:
         parser.error(f'installed source changed: {rel}; rebase and retest the patch')
     return base
+
+
+def require_reviewed_revision(root, manifest, parser):
+    expected = manifest.get('installed_base')
+    verified = manifest.get('verified_at', {}).get('hermes_commit')
+    if not isinstance(expected, str) or len(expected) != 40 or expected != verified:
+        parser.error('manifest must bind one full reviewed Hermes commit')
+    done = subprocess.run(
+        ['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        prepared = root / 'preparation.json'
+        try:
+            staged_manifest = json.loads(prepared.read_text())
+        except (OSError, json.JSONDecodeError):
+            staged_manifest = None
+        if staged_manifest == manifest:
+            return
+    if done.returncode != 0 or done.stdout.strip() != expected:
+        actual = done.stdout.strip() if done.returncode == 0 else 'not-a-git-checkout'
+        parser.error(f'unreviewed Hermes revision: expected {expected}, found {actual}')
 
 
 def main():
@@ -113,6 +143,7 @@ def main():
         parser.error(f'{helper.name} does not match the manifest; update the manifest with the helper')
 
     if args.check:
+        require_reviewed_revision(args.hermes_root, manifest, parser)
         report = {'variant': args.variant, 'revision': manifest.get('revision'),
                   'hermes_root': str(args.hermes_root), 'files': {}, 'current': True}
         for rel, hashes in manifest['files'].items():
@@ -138,6 +169,7 @@ def main():
         parser.error('output already exists; preserve previous preparation')
     bases = {rel: resolve_base(args.hermes_root, rel, hashes, patch, parser)
              for rel, hashes in manifest['files'].items()}
+    require_reviewed_revision(args.hermes_root, manifest, parser)
     args.out.mkdir(parents=True, mode=0o700)
     for rel, data in bases.items():
         p = args.out/rel

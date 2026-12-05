@@ -144,36 +144,20 @@ while true; do
     ENCODED=$(python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))" "$TEXT" 2>/dev/null) || continue
     STAMP=$(date +%Y%m%d-%H%M%S)-$$-$RANDOM
 
-    VOICE=""
-    AW_FILE=""
-    if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/.afterwords" ]; then
-        AW_FILE="$PROJECT_DIR/.afterwords"
-    elif [ -f "$HOME/.afterwords" ]; then
-        AW_FILE="$HOME/.afterwords"
-    fi
-
-    if [ -n "$AW_FILE" ]; then
-        if grep -q ':' "$AW_FILE" 2>/dev/null; then
-            # Mapping mode. Split on the final colon so keys may contain colons.
-            VOICE=$(awk -v agent="$AGENT" '
-                function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-                /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-                {
-                    pos = 0
-                    for (i = 1; i <= length($0); i++) {
-                        if (substr($0, i, 1) == ":") pos = i
-                    }
-                    if (!pos) next
-                    key = trim(substr($0, 1, pos - 1))
-                    val = trim(substr($0, pos + 1))
-                    if (agent != "" && key == agent) { print val; found = 1; exit }
-                    if (key == "default" && fallback == "") fallback = val
-                }
-                END { if (!found && fallback != "") print fallback }
-            ' "$AW_FILE" 2>/dev/null)
-        else
-            VOICE=$(head -1 "$AW_FILE" 2>/dev/null | tr -d '[:space:]')
+    # One resolver for Codex, AGy and every other durable queue producer.
+    # In particular, `voice: none` is a successful silent completion, never a
+    # request for a literal voice called "none".
+    RESOLUTION=$(python3 "$REPO_DIR/voice_resolution.py" --profile "${AGENT:-default}" \
+        --project "$PROJECT_DIR" --global-file "$HOME/.afterwords" --json 2>/dev/null) || RESOLUTION=""
+    VOICE=$(printf '%s' "$RESOLUTION" | python3 -c \
+        'import json,sys; print(json.load(sys.stdin).get("voice", ""))' 2>/dev/null) || VOICE=""
+    SILENT=$(printf '%s' "$RESOLUTION" | python3 -c \
+        'import json,sys; print("1" if json.load(sys.stdin).get("silent") else "0")' 2>/dev/null) || SILENT="0"
+    if [ "$SILENT" = "1" ]; then
+        if [ "${AFTERWORDS_RELIABLE_QUEUE:-0}" = "1" ]; then
+            mv "$ITEM" "${ITEM_BASE}.done" || exit 1
         fi
+        continue
     fi
 
     if [ -z "$VOICE" ]; then
@@ -209,7 +193,6 @@ print(json.dumps({
     mkdir -p "$CHUNK_DIR"
 
     ARCHIVE_BASE="$ARCHIVE_DIR/${VOICE:-default}-${STAMP}"
-    printf '%s\n' "$TEXT" > "${ARCHIVE_BASE}.txt"
 
     # Collect sentence-boundary chunks (Bash 3.2-compatible: no mapfile).
     NCHUNKS=0
@@ -347,6 +330,14 @@ print(json.dumps({
         # Archive failure is diagnostic; partial playback is terminal .failed.
         if [ "$PLAYBACK_OK" = "1" ] && [ "$NCHUNKS" -gt 0 ] && [ "$DELIVERED_CHUNKS" -eq "$NCHUNKS" ]; then
             [ "$ARCHIVE_OK" = "1" ] || echo "afterwords: speech played; MP3 archive incomplete for this item" >&2
+            if [ "$ARCHIVE_OK" = "1" ]; then
+                printf '%s\n' "$TEXT" > "${ARCHIVE_BASE}.txt.tmp" && \
+                    mv "${ARCHIVE_BASE}.txt.tmp" "${ARCHIVE_BASE}.txt" || {
+                        rm -f "${ARCHIVE_BASE}.txt.tmp"
+                        echo "afterwords: completion sidecar publication failed" >&2
+                        ARCHIVE_OK=0
+                    }
+            fi
             mv "$ITEM" "${ITEM_BASE}.done" || exit 1
         elif [ "$PLAYBACK_ATTEMPTED" = "1" ]; then
             echo "afterwords: partial Codex speech delivery; parked without replay" >&2

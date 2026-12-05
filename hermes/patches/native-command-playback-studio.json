@@ -1,6 +1,6 @@
 {
   "installed_base": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
-  "revision": 3,
+  "revision": 4,
   "verified_at": {
     "hermes_commit": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
     "date": "2026-12-04"
@@ -25,6 +25,10 @@
     "hermes_cli/voice.py": {
       "before_sha256": "ff9e972b10dd71300daa8f0d484ffc25550afde4d4c32487faf5d148535d1048",
       "after_sha256": "e48ddb653b9debf46bd8b161816761e9b8c6d190904713ab07e1f84de8033630"
+    },
+    "gateway/run_turn_persistence.py": {
+      "before_sha256": "f00433aa301bcbd339caddaac41fdf38b2f425dab42625283f1617e235f75a11",
+      "after_sha256": "eb5880fc026280479a443bfd5af1ee6ce89d07e3610decad9735ea46af1a6f06"
     }
   }
 }

@@ -97,12 +97,21 @@ def resolve_send_to() -> set:
 
 
 def load_seen() -> set:
-    if SEEN_FILE.exists():
-        try:
-            return set(json.loads(SEEN_FILE.read_text()))
-        except (json.JSONDecodeError, OSError):
-            return set()
-    return set()
+    if not SEEN_FILE.exists():
+        return set()
+    try:
+        value = json.loads(SEEN_FILE.read_text())
+    except (json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError(f"cannot read feed seen-state {SEEN_FILE}: {exc}") from exc
+    if (
+        not isinstance(value, list)
+        or any(not isinstance(marker, str) or not marker for marker in value)
+        or len(value) != len(set(value))
+    ):
+        raise RuntimeError(
+            f"malformed feed seen-state {SEEN_FILE}; expected unique non-empty strings"
+        )
+    return set(value)
 
 
 LOCK_FILE = Path.home() / ".hermes" / "tts-feed-send.lock"
@@ -222,7 +231,11 @@ def copy_to_cache(mp3_path: Path) -> Path:
 def merge_chunks(base_stem: str, archive_dir: Path) -> Path | None:
     """Merge chunked MP3 files (base-c1.mp3, base-c2.mp3, ...) into one file."""
     AUDIO_CACHE.mkdir(parents=True, exist_ok=True)
-    chunks = sorted(archive_dir.glob(f"{base_stem}-c[0-9]*.mp3"))
+    def chunk_index(path: Path) -> int:
+        match = re.search(r"-c(\d+)\.mp3$", path.name)
+        return int(match.group(1)) if match else -1
+
+    chunks = sorted(archive_dir.glob(f"{base_stem}-c[0-9]*.mp3"), key=chunk_index)
     if not chunks:
         return None
     
@@ -518,46 +531,66 @@ def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False
                 sent_any = sent_any or bool(delivered)
 
         else:
-            # Hermes archive — send standalone MP3s (skip chunks)
-            for mp3_file in sorted(archive_dir.glob("*.mp3")):
-                name = mp3_file.name
-                if name in new_seen:
+            # Hermes uses the same completion-sidecar contract as Claude. A
+            # .txt is published atomically only after every audio chunk exists.
+            # Historical per-MP3 markers are not target-delivery receipts; hold
+            # those groups for explicit reconciliation rather than bulk-send.
+            for txt_file in sorted(archive_dir.glob("*.txt")):
+                base_stem = txt_file.stem
+                chunks = sorted(
+                    archive_dir.glob(f"{base_stem}-c[0-9]*.mp3"),
+                    key=lambda path: int(re.search(r"-c(\d+)\.mp3$", path.name).group(1)),
+                )
+                single = archive_dir / f"{base_stem}.mp3"
+                source_audio = chunks or ([single] if single.is_file() else [])
+                if not source_audio:
+                    print(f"  [defer] {base_stem} has a completion sidecar but no audio")
                     continue
 
-                # Skip chunked files
-                if re.search(r"-c\d+\.", name):
-                    new_seen.add(name)
+                marker = f"hermes:{single.name}" if not chunks else f"hermes:{base_stem}"
+                terminal_marker = single.name if not chunks else marker
+                if terminal_marker in new_seen:
+                    continue
+                legacy_markers = {path.name for path in source_audio} & new_seen
+                if legacy_markers:
+                    print(
+                        f"  [hold] {base_stem} has legacy non-target marker(s); "
+                        "explicit backlog reconciliation required",
+                        file=sys.stderr,
+                    )
                     continue
 
                 # Empty send_to: still mark seen so files don't accumulate.
                 if not send_to:
-                    print(f"  [skip] {name} (no send_to configured)")
-                    new_seen.add(name)
+                    print(f"  [skip] {base_stem} (no send_to configured)")
+                    new_seen.add(terminal_marker)
                     continue
 
-                marker = f"hermes:{name}"
                 pending = {
                     target for target in send_to
                     if f"{marker}:{target}" not in new_seen
                 }
                 if not pending:
-                    new_seen.add(name)
+                    new_seen.add(terminal_marker)
                     continue
 
                 if dry_run:
-                    print(f"  [dry-run] Would send {name} to {'+'.join(sorted(pending))}")
+                    print(f"  [dry-run] Would send {base_stem} to {'+'.join(sorted(pending))}")
                     continue
 
                 if _item_has_held_attempt(marker, new_seen, persist=persist):
                     continue
 
-                print(f"  [{source}] {name} -> {'+'.join(sorted(pending))}")
-                cached = copy_to_cache(mp3_file)
+                merged = merge_chunks(base_stem, archive_dir) if chunks else copy_to_cache(single)
+                if merged is None:
+                    print(f"  [defer] {base_stem} audio assembly failed")
+                    continue
+                print(f"  [{source}] {base_stem} -> {'+'.join(sorted(pending))}")
                 delivered = _deliver(
-                    cached, pending, marker, new_seen, [mp3_file], persist=persist,
+                    merged, pending, marker, new_seen, [*source_audio, txt_file], persist=persist,
                 )
                 if all(f"{marker}:{target}" in new_seen for target in send_to):
-                    new_seen.add(name)
+                    new_seen.add(terminal_marker)
                 sent_any = sent_any or bool(delivered)
 
     if not sent_any and not dry_run:
@@ -632,17 +665,34 @@ def _validate_attempt_record(success_marker: str, attempt: dict) -> None:
     if base_marker.startswith("hermes:"):
         expected = base_marker.removeprefix("hermes:")
         roots = [path.resolve() for path, source in WATCH_DIRS if source == "hermes"]
-        expected_delivery_names = {
-            expected
-        } if target == "discord" else {
-            expected, f"{Path(expected).stem}.ogg"
-        }
-        valid_sources = (
-            len(roots) == 1
-            and paths[0].parent == roots[0]
-            and paths == [(roots[0] / expected).resolve()]
-            and expected.endswith(".mp3")
-        )
+        if expected.endswith(".mp3"):
+            stem = Path(expected).stem
+            expected_delivery_names = (
+                {expected} if target == "discord" else {expected, f"{stem}.ogg"}
+            )
+            valid_sources = (
+                len(roots) == 1
+                and all(path.parent == roots[0] for path in paths)
+                and set(names) == {expected, f"{stem}.txt"}
+            )
+        else:
+            stem = expected
+            expected_delivery_names = (
+                {f"{stem}-merged.mp3"}
+                if target == "discord"
+                else {f"{stem}-merged.mp3", f"{stem}-merged.ogg"}
+            )
+            valid_sources = (
+                len(roots) == 1
+                and all(path.parent == roots[0] for path in paths)
+                and names.count(f"{stem}.txt") == 1
+                and any(re.fullmatch(re.escape(stem) + r"-c\d+\.mp3", name) for name in names)
+                and all(
+                    name == f"{stem}.txt"
+                    or re.fullmatch(re.escape(stem) + r"-c\d+\.mp3", name)
+                    for name in names
+                )
+            )
     elif base_marker.startswith("claude:"):
         stem = base_marker.removeprefix("claude:")
         roots = [path.resolve() for path, source in WATCH_DIRS if source == "claude"]
@@ -795,6 +845,31 @@ def discard_current_backlog(
                         "assets": records,
                     })
         else:
+            # Native Hermes publishes one logical response as cN audio plus an
+            # atomic text completion sidecar.  Reconcile that response as one
+            # item, including legacy groups whose individual chunks were
+            # incorrectly marked seen by the old watcher.
+            for txt_file in sorted(archive_dir.glob("*.txt")):
+                stem = txt_file.stem
+                chunks = sorted(
+                    archive_dir.glob(f"{stem}-c[0-9]*.mp3"),
+                    key=lambda path: int(re.search(r"-c(\d+)\.mp3$", path.name).group(1)),
+                )
+                marker = f"hermes:{stem}"
+                if not chunks or marker in updated:
+                    continue
+                records = [_asset_record(path) for path in [*chunks, txt_file]]
+                if any(row["mtime_ns"] > settled_before_ns for row in records):
+                    deferred.append({"source": source, "item": stem, "reason": "not_quiescent"})
+                    continue
+                updated.add(marker)
+                discarded.append({
+                    "source": source, "item": stem, "marker": marker,
+                    "assets": records,
+                    "legacy_chunk_markers_present": sorted(
+                        path.name for path in chunks if path.name in seen
+                    ),
+                })
             for mp3_file in sorted(archive_dir.glob("*.mp3")):
                 if re.search(r"-c\d+\.", mp3_file.name) or mp3_file.name in updated:
                     continue

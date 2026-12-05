@@ -64,6 +64,7 @@ _FETCH_ATTEMPTS = 3
 # shell hook and the Claude/Codex workers all load these — one implementation.
 _STRIP_MODULE = "strip_markdown.py"
 _CHUNK_MODULE = "chunks.py"
+_VOICE_MODULE = "voice_resolution.py"
 
 # Repo root for this deployment, stamped by scripts/install-hermes-hook.sh when
 # handler.py is installed outside the repo (the gateway loads it from
@@ -84,10 +85,24 @@ PLAY_PID = Path(os.environ.get("AFTERWORDS_PLAY_PID", "/tmp/afterwords-play.pid"
 # this database is used only to map that identity to its declared cwd.  Never
 # infer identity from the newest lease or most recently active session: a
 # multiplexed gateway can run unrelated conversations concurrently.
-STATE_DB = Path(
-    os.environ.get("AFTERWORDS_STATE_DB")
-    or (Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "state.db")
-)
+# Explicit test/operator override only.  The normal state DB is derived at call
+# time from Hermes' task-local profile scope; caching HERMES_HOME at import
+# miscasts concurrent profiles served by one gateway process.
+STATE_DB = Path(os.environ["AFTERWORDS_STATE_DB"]) if os.environ.get("AFTERWORDS_STATE_DB") else None
+
+
+def _hermes_home() -> Path:
+    """Return the active Hermes profile home for this task."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home()).expanduser()
+    except (ImportError, RuntimeError, TypeError, ValueError):
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+
+
+def _state_db() -> Path:
+    return STATE_DB if STATE_DB is not None else _hermes_home() / "state.db"
 
 
 def strip_markdown(text: str) -> str:
@@ -205,7 +220,11 @@ def _canonical(filename: str, attr: str):
 def _resolution_report() -> str:
     """Human-readable summary of which canonical helpers resolved, for logs/tests."""
     parts: list[str] = []
-    for filename, attr in ((_STRIP_MODULE, "strip_markdown"), (_CHUNK_MODULE, "chunk_text")):
+    for filename, attr in (
+        (_STRIP_MODULE, "strip_markdown"),
+        (_CHUNK_MODULE, "chunk_text"),
+        (_VOICE_MODULE, "resolve"),
+    ):
         fn, source = _canonical(filename, attr)
         parts.append(f"{filename}={'OK:' + source if fn is not None else 'MISSING (' + source + ')'}")
     return "; ".join(parts)
@@ -274,11 +293,12 @@ def _session_cwd(session_id: str) -> str:
     then uses the configured profile/global voice instead of borrowing another
     conversation's project.
     """
-    if not session_id or not STATE_DB.is_file():
+    state_db = _state_db()
+    if not session_id or not state_db.is_file():
         return ""
     con = None
     try:
-        con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=0.5)
+        con = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True, timeout=0.5)
         row = con.execute(
             "select cwd from sessions where id = ? and cwd is not null and cwd <> ''",
             (session_id,),
@@ -339,8 +359,7 @@ def _profile_name() -> str:
     gateway was launched with, and the profile name is preserved verbatim so it
     can be reported separately from the organisational agent it maps to.
     """
-    home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
-    home = home.rstrip("/")
+    home = str(_hermes_home()).rstrip("/")
     if "/profiles/" in home:
         return home.rsplit("/", 1)[-1]
     return "default"
@@ -355,7 +374,7 @@ def resolve_voice(context: dict) -> dict:
     """
     profile = str(context.get("profile", "") or "") or _profile_name()
     project = _project_dir(context)
-    config = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "config.yaml"
+    config = _hermes_home() / "config.yaml"
     fn, source = _canonical("voice_resolution.py", "resolve")
     if fn is None:
         # Never guess a voice when the shared resolver is unreachable: speaking
@@ -479,7 +498,10 @@ async def handle(event_type: str, context: dict) -> None:
         return
 
     log.info("Speaking: voice=%s, chunks=%d, total_chars=%d", voice, len(chunks), len(clean_text))
-    asyncio.create_task(_speak_chunked(chunks, voice))
+    # Hermes awaits hook handlers.  Keep synthesis/playback owned by that
+    # lifecycle so cancellation reaches the player and no detached task can
+    # publish a completion sidecar after the turn has been cancelled.
+    await _speak_chunked(chunks, voice)
 
 
 def _read_pid(pid_file: Path) -> int | None:
@@ -558,8 +580,11 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
 async def _speak_chunked_inner(chunks: list[str], voice: str | None = None, session_pool=None) -> None:
     """Synthesize/play all chunks; publish completion only after full archival."""
     tag = uuid.uuid4().hex[:8]
-    archive_dir = Path.home() / ".hermes" / "tts-archive"
-    stamp = f"{voice or 'default'}-{_ts()}"
+    archive_dir = _hermes_home() / "tts-archive"
+    # Second-resolution names collided under concurrent same-voice turns.
+    # A random publication identity keeps every completion set disjoint even
+    # when no stable event id is supplied by the upstream hook payload.
+    stamp = f"{voice or 'default'}-{_ts()}-{tag}"
     archive_base = archive_dir / stamp
     archive_tasks: list[asyncio.Task] = []
     synth_tasks: set[asyncio.Task] = set()

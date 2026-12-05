@@ -93,6 +93,50 @@ def test_profile_home_selects_its_own_key(tmp_path):
     assert _print_voice(project, hermes_home=hermes) == "worf"
 
 
+def test_ffai_profile_uses_bare_roster_key_and_never_project_default(tmp_path):
+    project = _write_project(
+        tmp_path,
+        "bill-potts: bill-potts\ndefault: the-doctor\n",
+    )
+    profile = tmp_path / ".hermes" / "profiles" / "ffai-bill-potts"
+    profile.mkdir(parents=True)
+    assert _print_voice(project, hermes_home=profile) == "bill-potts"
+
+
+def test_ffai_voice_none_is_preserved_as_deliberate_silence(tmp_path):
+    project = _write_project(
+        tmp_path,
+        "site-and-social-operator: none\ndefault: the-doctor\n",
+    )
+    profile = tmp_path / ".hermes" / "profiles" / "ffai-site-and-social-operator"
+    profile.mkdir(parents=True)
+    assert _print_voice(project, hermes_home=profile) == "none"
+
+
+def test_ffai_missing_roster_key_does_not_borrow_project_default(tmp_path):
+    project = _write_project(tmp_path, "default: the-doctor\n")
+    profile = tmp_path / ".hermes" / "profiles" / "ffai-romana"
+    profile.mkdir(parents=True)
+    assert _print_voice(project, hermes_home=profile) == ""
+
+
+def test_profile_home_trailing_slash_keeps_runtime_identity(tmp_path):
+    project = _write_project(tmp_path, "vixen: seydoux\ndefault: galadriel\n")
+    profile = tmp_path / ".hermes" / "profiles" / "vixen"
+    profile.mkdir(parents=True)
+    env = {
+        "PATH": os.environ["PATH"],
+        "AFTERWORDS_PROJECT_DIR": str(project),
+        "AFTERWORDS_STATE_DB": str(tmp_path / "absent.db"),
+        "HERMES_HOME": f"{profile}/",
+    }
+    result = subprocess.run(
+        ["bash", str(WRAPPER), "--print"], capture_output=True, text=True,
+        env=env, cwd=project, check=True,
+    )
+    assert result.stdout.strip() == "seydoux"
+
+
 def test_global_afterwords_is_not_consulted(tmp_path):
     """The default profile's global file must not leak onto this path."""
     project = tmp_path / "bare"

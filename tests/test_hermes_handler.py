@@ -13,7 +13,9 @@ import importlib.util
 import logging
 import os
 import sqlite3
+import sys
 import types
+from contextvars import ContextVar
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -251,3 +253,41 @@ def test_hook_session_identity_routes_concurrent_projects(tmp_path, monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir(exist_ok=True)
     assert mod.resolve_voice({})["voice"] == ""
+
+
+def test_task_local_hermes_profiles_keep_config_state_and_archive_scope_separate(
+    tmp_path, monkeypatch,
+):
+    mod = _load_handler()
+    active_home = ContextVar("active_hermes_home")
+    monkeypatch.setitem(
+        sys.modules,
+        "hermes_constants",
+        types.SimpleNamespace(get_hermes_home=lambda: active_home.get()),
+    )
+    monkeypatch.setattr(mod, "STATE_DB", None)
+    first = tmp_path / "profiles" / "ffai-bill-potts"
+    second = tmp_path / "profiles" / "ffai-seven-of-nine"
+    for home, voice in ((first, "bill-potts"), (second, "seven-of-nine")):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(
+            f"tts:\n  providers:\n    afterwords:\n      voice: {voice}\n"
+        )
+
+    async def inspect(home):
+        token = active_home.set(str(home))
+        try:
+            await asyncio.sleep(0)
+            resolution = mod.resolve_voice({})
+            return mod._profile_name(), mod._state_db(), resolution["voice"], mod._hermes_home()
+        finally:
+            active_home.reset(token)
+
+    async def scenario():
+        return await asyncio.gather(inspect(first), inspect(second))
+
+    rows = asyncio.run(scenario())
+    assert rows == [
+        ("ffai-bill-potts", first / "state.db", "bill-potts", first),
+        ("ffai-seven-of-nine", second / "state.db", "seven-of-nine", second),
+    ]

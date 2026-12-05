@@ -236,8 +236,15 @@ def _run_provider(tmp_path: Path, text: str, platform: str = "cli",
         f'printf "%s\\n" "$text" >> "{requests}"\n'
         "exit 0\n",
     )
-    for tool in ("afplay", "lame", "ffmpeg"):
+    for tool in ("afplay", "ffmpeg"):
         _write_exe(bindir / tool, "#!/usr/bin/env bash\nexit 0\n")
+    _write_exe(
+        bindir / "lame",
+        "#!/usr/bin/env bash\n"
+        'in="${@: -2:1}"\n'
+        'out="${@: -1}"\n'
+        'cp "$in" "$out"\n',
+    )
     playback_log = tmp_path / 'playback.txt'
     _write_exe(bindir / 'afplay', '#!/usr/bin/env bash\n'
                f'printf "%s\\n" "$*" >> {shlex.quote(str(playback_log))}\n'

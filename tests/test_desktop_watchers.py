@@ -275,6 +275,27 @@ def test_worker_encoder_failure_does_not_replay_successful_playback(tmp_path):
     assert (queue / 'event-test.done').exists()
     assert not (queue / 'event-test.claimed').exists()
     assert 'speech played; MP3 archive incomplete' in result.stderr
+    assert not list((tmp_path / 'archive').glob('*.txt'))
+
+
+def test_actual_agy_worker_voice_none_is_terminal_silence(tmp_path):
+    env, queue, bindir = worker_stubs(tmp_path)
+    (Path(env['HOME']) / '.afterwords').write_text('agy: none\ndefault: testvoice\n')
+    (queue / 'event-test.json').write_text(json.dumps({
+        'agent': 'agy', 'project_dir': env['HOME'], 'text': 'Must remain silent.',
+    }))
+    called = tmp_path / 'curl-called'
+    (bindir / 'curl').write_text(f'#!/bin/bash\ntouch "{called}"\nexit 99\n')
+
+    result = subprocess.run(
+        ['bash', str(REPO / '.claude/hooks/codex-tts-worker.sh')],
+        env=env, capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (queue / 'event-test.done').exists()
+    assert not called.exists()
+    assert not list((tmp_path / 'archive').iterdir())
 
 
 def test_actual_watcher_termination_between_writer_chunks(tmp_path):

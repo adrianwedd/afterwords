@@ -33,6 +33,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CANONICAL="${AFTERWORDS_COMMAND_SCRIPT:-$SCRIPT_DIR/afterwords-tts-command.sh}"
+RESOLVER="${AFTERWORDS_VOICE_RESOLVER:-$SCRIPT_DIR/../voice_resolution.py}"
 # bash 3.2 + `set -u`: never write "${VAR}/path" — it trips "unbound variable"
 # even when VAR is set. Build the default with a $name form instead.
 HOME_DIR="${HOME:-}"
@@ -41,16 +42,17 @@ HERMES_ROOT="${HERMES_HOME:-}"
 STATE_DB="${AFTERWORDS_STATE_DB:-}"
 [ -n "$STATE_DB" ] || STATE_DB="$HERMES_ROOT/state.db"
 
-resolve_agent() {
-    local agent="${AFTERWORDS_AGENT:-}"
-    if [ -n "$agent" ]; then
-        printf '%s' "$agent"
+resolve_profile() {
+    local profile="${AFTERWORDS_AGENT:-}"
+    if [ -n "$profile" ]; then
+        printf '%s' "$profile"
         return 0
     fi
     local home="${HERMES_HOME:-}"
+    home="${home%/}"
     case "$home" in
         */profiles/*) printf '%s' "${home##*/}" ;;
-        *) printf 'hermes' ;;
+        *) printf 'default' ;;
     esac
 }
 
@@ -102,36 +104,22 @@ project_dir() {
 }
 
 
-# Same mapping semantics as the tested resolver in
-# tests/test_afterwords_voice_mapping.py: last ':' on the line splits key/value,
-# so both "default:data" and "default: data" work, and compound keys such as
-# "feature-dev:code-reviewer" stay intact.
 resolve_voice() {
-    local file="$1"
-    local agent="$2"
-    local voice=""
-    [ -f "$file" ] || return 0
-    if grep -q ':' "$file" 2>/dev/null; then
-        voice=$(awk -v agent="$agent" '
-            function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-            {
-                pos = 0
-                for (i = 1; i <= length($0); i++) {
-                    if (substr($0, i, 1) == ":") pos = i
-                }
-                if (!pos) next
-                key = trim(substr($0, 1, pos - 1))
-                val = trim(substr($0, pos + 1))
-                if (agent != "" && key == agent) { print val; found = 1; exit }
-                if (key == "default" && fallback == "") fallback = val
-            }
-            END { if (!found && fallback != "") print fallback }
-        ' "$file" 2>/dev/null)
-    else
-        voice=$(grep -v -e '^[[:space:]]*$' -e '^[[:space:]]*#' "$file" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
+    local project="$1"
+    local configured_voice="${2:-}"
+    local python_bin="${AFTERWORDS_PYTHON:-$SCRIPT_DIR/../.venv/bin/python}"
+    [ -x "$python_bin" ] || python_bin="$(command -v python3 2>/dev/null || true)"
+    if [ -z "$python_bin" ] || [ ! -f "$RESOLVER" ]; then
+        printf 'afterwords-project-voice: canonical resolver unavailable: %s\n' "$RESOLVER" >&2
+        return 1
     fi
-    printf '%s' "$voice"
+    # /dev/null is an explicit empty global source. This command-provider path
+    # must never borrow the default profile's ~/.afterwords selection.
+    "$python_bin" "$RESOLVER" \
+        --profile "$(resolve_profile)" \
+        --project "$project" \
+        --voice "$configured_voice" \
+        --global-file /dev/null
 }
 
 if [ "${1:-}" = "--print" ]; then
@@ -140,7 +128,7 @@ if [ "${1:-}" = "--print" ]; then
         printf '\n'
         exit 0
     fi
-    resolve_voice "$project/.afterwords" "$(resolve_agent)"
+    resolve_voice "$project"
     printf '\n'
     exit 0
 fi
@@ -152,7 +140,7 @@ OUTPUT_PATH="${3:?Usage: afterwords-project-voice.sh <config_voice> <input_path>
 voice=""
 project="$(project_dir)"
 if [ -n "$project" ]; then
-    voice="$(resolve_voice "$project/.afterwords" "$(resolve_agent)")"
+    voice="$(resolve_voice "$project" "$CONFIG_VOICE")"
 fi
 if [ -z "$voice" ]; then
     voice="$CONFIG_VOICE"

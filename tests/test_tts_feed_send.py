@@ -26,6 +26,14 @@ sys.modules["tts_feed_send"] = tfs
 SPEC.loader.exec_module(tfs)
 
 
+def _write_hermes_complete(directory: Path, name: str, payload: bytes = b"\x00" * 256) -> Path:
+    """Publish a Hermes item using its completion-sidecar contract."""
+    media = directory / name
+    media.write_bytes(payload)
+    (directory / f"{media.stem}.txt").write_text("complete response")
+    return media
+
+
 # ── parse_claude_stem ──────────────────────────────────────────────
 
 def test_parse_claude_stem_strips_chunk_suffix():
@@ -54,6 +62,17 @@ def test_seen_roundtrips_through_json(tmp_path, monkeypatch):
 def test_load_seen_missing_file_returns_empty(tmp_path, monkeypatch):
     monkeypatch.setattr(tfs, "SEEN_FILE", tmp_path / "absent.json")
     assert tfs.load_seen() == set()
+
+
+@pytest.mark.parametrize("payload", ["{not-json", "{}", "42", '[["nested"]]', '["dup", "dup"]'])
+def test_malformed_seen_state_fails_closed(tmp_path, monkeypatch, payload):
+    seen = tmp_path / "seen.json"
+    seen.write_text(payload)
+    monkeypatch.setattr(tfs, "SEEN_FILE", seen)
+    before = seen.read_bytes()
+    with pytest.raises(RuntimeError, match="feed seen-state"):
+        tfs.load_seen()
+    assert seen.read_bytes() == before
 
 
 # ── send_to resolver ───────────────────────────────────────────────
@@ -130,7 +149,7 @@ def test_dry_run_makes_no_subprocess_calls(tmp_path, monkeypatch):
 
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
-    (hermes_dir / "picard-20260504-000000.mp3").write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, "picard-20260504-000000.mp3")
 
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes"), (claude_dir, "claude")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -180,7 +199,7 @@ def test_transcript_without_audio_is_deferred_not_marked_seen(tmp_path, monkeypa
 def test_empty_send_to_marks_seen_but_sends_nothing(tmp_path, monkeypatch, capsys):
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
-    (hermes_dir / "picard-20260504-000000.mp3").write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, "picard-20260504-000000.mp3")
 
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -202,7 +221,7 @@ def test_empty_send_to_marks_seen_but_sends_nothing(tmp_path, monkeypatch, capsy
 def test_telegram_only_send_to_skips_discord(tmp_path, monkeypatch):
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
-    (hermes_dir / "picard-20260504-000000.mp3").write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, "picard-20260504-000000.mp3")
 
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -227,7 +246,7 @@ def test_partial_delivery_retries_only_failed_target(tmp_path, monkeypatch):
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-20260504-000000.mp3"
-    (hermes_dir / name).write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, name)
 
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -261,7 +280,7 @@ def test_confirmed_target_is_durable_before_later_target_crashes(tmp_path, monke
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-20260504-000000.mp3"
-    (hermes_dir / name).write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, name)
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -295,7 +314,7 @@ def test_confirmed_failure_clears_inflight_and_remains_retryable(tmp_path, monke
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-20260504-000000.mp3"
-    (hermes_dir / name).write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, name)
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -323,7 +342,7 @@ def test_terminal_journal_heals_inflight_marker_after_seen_write_crash(
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "terminal-crash.mp3"
-    (hermes_dir / name).write_bytes(b"audio")
+    _write_hermes_complete(hermes_dir, name, b"audio")
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -363,7 +382,7 @@ def test_timeout_is_held_as_indeterminate_instead_of_retried(tmp_path, monkeypat
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-timeout.mp3"
-    (hermes_dir / name).write_bytes(b"\x00" * 256)
+    _write_hermes_complete(hermes_dir, name)
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -385,7 +404,7 @@ def test_telegram_preparation_failure_never_creates_egress_state(tmp_path, monke
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-convert.mp3"
-    (hermes_dir / name).write_bytes(b"audio")
+    _write_hermes_complete(hermes_dir, name, b"audio")
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -407,8 +426,7 @@ def test_indeterminate_resolution_is_receipted_hash_bound_and_non_sending(
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-ambiguous.mp3"
-    media = hermes_dir / name
-    media.write_bytes(b"original audio")
+    media = _write_hermes_complete(hermes_dir, name, b"original audio")
     seen_file = tmp_path / "seen.json"
     success = f"hermes:{name}:discord"
     inflight = f"{success}:inflight"
@@ -442,7 +460,7 @@ def test_indeterminate_resolution_resumes_after_completion_receipt_failure(tmp_p
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-resume.mp3"
-    (hermes_dir / name).write_bytes(b"audio")
+    _write_hermes_complete(hermes_dir, name, b"audio")
     seen_file = tmp_path / "seen.json"
     success = f"hermes:{name}:discord"
     inflight = f"{success}:inflight"
@@ -479,8 +497,7 @@ def test_stale_prepared_retry_receipt_cannot_clear_newer_attempt(tmp_path, monke
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-stale-receipt.mp3"
-    source = hermes_dir / name
-    source.write_bytes(b"OLD-AUDIO")
+    source = _write_hermes_complete(hermes_dir, name, b"OLD-AUDIO")
     seen_file = tmp_path / "seen.json"
     success = f"hermes:{name}:discord"
     inflight = f"{success}:inflight"
@@ -518,8 +535,7 @@ def test_indeterminate_receipt_uses_attempt_time_bytes_after_source_changes(tmp_
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-mutated.mp3"
-    source = hermes_dir / name
-    source.write_bytes(b"OLD-AUDIO")
+    source = _write_hermes_complete(hermes_dir, name, b"OLD-AUDIO")
     seen_file = tmp_path / "seen.json"
     success = f"hermes:{name}:discord"
     receipt = tmp_path / "resolution.json"
@@ -551,8 +567,7 @@ def test_held_attempt_blocks_cross_target_cache_overwrite(tmp_path, monkeypatch)
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "cross-target.mp3"
-    source = hermes_dir / name
-    source.write_bytes(b"OLD-AUDIO")
+    source = _write_hermes_complete(hermes_dir, name, b"OLD-AUDIO")
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -574,8 +589,7 @@ def test_deliberate_retry_creates_a_new_attempt_bound_to_current_bytes(tmp_path,
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
     name = "picard-retry.mp3"
-    source = hermes_dir / name
-    source.write_bytes(b"OLD-AUDIO")
+    source = _write_hermes_complete(hermes_dir, name, b"OLD-AUDIO")
     seen_file = tmp_path / "seen.json"
     success = f"hermes:{name}:discord"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
@@ -760,6 +774,7 @@ def test_delivery_refuses_archive_symlink_escape_before_egress_state(tmp_path, m
     outside = wrong / "outside.mp3"
     outside.write_bytes(b"outside")
     (archive / "linked.mp3").symlink_to(outside)
+    (archive / "linked.txt").write_text("complete response")
     seen_file = tmp_path / "seen.json"
     monkeypatch.setattr(tfs, "WATCH_DIRS", [(archive, "hermes")])
     monkeypatch.setattr(tfs, "AUDIO_CACHE", tmp_path / "cache")
@@ -776,7 +791,7 @@ def test_delivery_refuses_archive_symlink_escape_before_egress_state(tmp_path, m
 def test_malformed_attempt_journal_blocks_delivery_instead_of_resending(tmp_path, monkeypatch):
     hermes_dir = tmp_path / "hermes"
     hermes_dir.mkdir()
-    (hermes_dir / "picard.mp3").write_bytes(b"audio")
+    _write_hermes_complete(hermes_dir, "picard.mp3", b"audio")
     seen_file = tmp_path / "seen.json"
     seen_file.write_text("[]")
     seen_file.with_name("tts-feed-attempts.json").write_text("{not-json")
@@ -826,6 +841,29 @@ def test_discard_backlog_is_auditable_and_never_sends(tmp_path, monkeypatch):
     assert receipt.read_text().endswith("\n")
     with pytest.raises(FileExistsError):
         tfs.discard_current_backlog(saved, receipt, quiescence_seconds=0)
+
+
+def test_discard_reconciles_legacy_hermes_chunks_as_one_logical_item(tmp_path, monkeypatch):
+    hermes_dir = tmp_path / "hermes"
+    hermes_dir.mkdir()
+    stem = "seven-of-nine-20261205-193042"
+    first = hermes_dir / f"{stem}-c0.mp3"
+    second = hermes_dir / f"{stem}-c1.mp3"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    (hermes_dir / f"{stem}.txt").write_text("complete")
+    seen_file = tmp_path / "seen.json"
+    seen_file.write_text(json.dumps([first.name, second.name]))
+    receipt = tmp_path / "receipt.json"
+    monkeypatch.setattr(tfs, "WATCH_DIRS", [(hermes_dir, "hermes")])
+    monkeypatch.setattr(tfs, "SEEN_FILE", seen_file)
+
+    row = tfs.discard_current_backlog(tfs.load_seen(), receipt, quiescence_seconds=0)
+
+    assert row["discarded_count"] == 1
+    assert row["external_messages_sent"] == 0
+    assert row["discarded"][0]["legacy_chunk_markers_present"] == [first.name, second.name]
+    assert f"hermes:{stem}" in tfs.load_seen()
 
 
 def test_discard_finalization_failure_preserves_prepared_receipt(tmp_path, monkeypatch):

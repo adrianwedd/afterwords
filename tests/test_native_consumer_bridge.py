@@ -419,6 +419,7 @@ def test_check_reports_current_superseded_and_changed(tmp_path):
         (fake/rel).parent.mkdir(parents=True, exist_ok=True)
         (fake/rel).write_bytes((staged/rel).read_bytes())
     (fake/'afterwords_native.py').write_bytes((staged/'afterwords_native.py').read_bytes())
+    (fake/'preparation.json').write_bytes((staged/'preparation.json').read_bytes())
     ok = subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                          '--hermes-root', str(fake), '--check'], capture_output=True, text=True)
     assert ok.returncode == 0, ok.stdout

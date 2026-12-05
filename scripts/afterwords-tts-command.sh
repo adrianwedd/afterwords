@@ -287,8 +287,8 @@ fi
 
 archive_mp3_sidecar() {
     # $1 = the WAV actually delivered. Archive MP3 + text sidecar of spoken text.
-    local src="$1" stamp archive_dir slug archive_mp3
-    stamp=$(date +%Y%m%d-%H%M%S)
+    local src="$1" stamp archive_dir slug archive_mp3 archive_txt tmp_txt
+    stamp=$(date +%Y%m%d-%H%M%S)-$$-${RANDOM}
     archive_dir="$ARCHIVE_DIR"
     mkdir -p "$archive_dir" 2>/dev/null || true
     slug=$(printf '%s' "$CLEANED" | python3 -c "
@@ -299,8 +299,16 @@ t = t.strip('-')[:60]
 print(t or 'voice')
 " 2>/dev/null || echo "voice")
     archive_mp3="${archive_dir}/${slug}-${stamp}.mp3"
-    lame --quiet -V 2 "$src" "$archive_mp3" 2>/dev/null || true
-    printf '%s\n' "$CLEANED" > "${archive_mp3%.mp3}.txt" 2>/dev/null || true
+    archive_txt="${archive_mp3%.mp3}.txt"
+    tmp_txt="${archive_txt}.tmp.$$"
+    if ! lame --quiet -V 2 "$src" "$archive_mp3" 2>/dev/null || [ ! -s "$archive_mp3" ]; then
+        rm -f "$archive_mp3" "$tmp_txt"
+        return 1
+    fi
+    if ! printf '%s\n' "$CLEANED" > "$tmp_txt" || ! mv "$tmp_txt" "$archive_txt"; then
+        rm -f "$archive_mp3" "$tmp_txt"
+        return 1
+    fi
 }
 
 # ── Platform detection ────────────────────────────────────────────────
@@ -502,11 +510,15 @@ if [ -z "$DELIVERED" ]; then
     fi
 fi
 
-archive_mp3_sidecar "$OUTPUT_PATH"
 printf 'afterwords: delivered %s bytes to %s (%d chunk(s))\n' \
     "$(file_size "$OUTPUT_PATH")" "$OUTPUT_PATH" "$NCHUNKS" >&2
 if $PARTIAL; then
     log_evidence "partial" "$(file_size "$OUTPUT_PATH")"
+    exit 1
+fi
+if ! archive_mp3_sidecar "$OUTPUT_PATH"; then
+    log_evidence "failed:archive" "$(file_size "$OUTPUT_PATH")"
+    printf 'afterwords: complete speech produced but archive publication failed\n' >&2
     exit 1
 fi
 log_evidence "ok" "$(file_size "$OUTPUT_PATH")"
