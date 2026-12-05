@@ -1,13 +1,13 @@
 {
   "installed_base": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
-  "revision": 4,
+  "revision": 5,
   "verified_at": {
     "hermes_commit": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
     "date": "2026-12-04"
   },
   "helper": {
     "path": "afterwords_native.py",
-    "sha256": "9eb1dd7df3aaeb0efdc69cfbd1c7b11d70384bce1d131fbcd0f8cedf05014f93"
+    "sha256": "583be2ac5b1716bfbefaa4495a59bb9750ebcffc945ed5ac018efd0c6addf5b5"
   },
   "files": {
     "speech/command_provider.py": {

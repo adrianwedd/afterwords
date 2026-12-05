@@ -325,15 +325,23 @@ PLAY_PID="${AFTERWORDS_PLAY_PID:-/tmp/afterwords-play.pid}"
 PLAY_OK=false
 if $ASYNC && [ "$PLAYBACK_OWNER" = "provider" ]; then PLAY_OK=true; fi
 PLAY_LOCK_OWNED=false
+PLAY_LOCK_TOKEN=""
+PLAY_LOCK_ID=""
+play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
 
 # Acquire the shared play lock (mkdir-based for atomicity). Failing to get it
 # costs local playback only — never the artifact.
 WAITED=0
 while $PLAY_OK && ! mkdir "$PLAY_LOCK" 2>/dev/null; do
-    HOLDER=$(cat "$PLAY_PID" 2>/dev/null || true)
-    if [ -z "$HOLDER" ]; then sleep 0.05; HOLDER=$(cat "$PLAY_PID" 2>/dev/null || true); fi
-    if [ -z "$HOLDER" ] || ! kill -0 "$HOLDER" 2>/dev/null; then
-        rm -rf "$PLAY_LOCK" "$PLAY_PID"
+    OBSERVED_ID=$(play_lock_id)
+    HOLDER_RECORD=$(cat "$PLAY_PID" 2>/dev/null || true)
+    HOLDER=${HOLDER_RECORD%% *}
+    if [ -z "$HOLDER" ]; then sleep 0.05; HOLDER_RECORD=$(cat "$PLAY_PID" 2>/dev/null || true); HOLDER=${HOLDER_RECORD%% *}; fi
+    CURRENT_ID=$(play_lock_id)
+    if { [ -z "$HOLDER" ] || ! kill -0 "$HOLDER" 2>/dev/null; } && \
+       [ -n "$OBSERVED_ID" ] && [ "$CURRENT_ID" = "$OBSERVED_ID" ] && \
+       [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$HOLDER_RECORD" ]; then
+        rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
         continue
     fi
     WAITED=$((WAITED + 1))
@@ -346,14 +354,17 @@ while $PLAY_OK && ! mkdir "$PLAY_LOCK" 2>/dev/null; do
 done
 if $PLAY_OK; then
     PLAY_LOCK_OWNED=true
-    bash -c 'echo $PPID' > "$PLAY_PID" 2>/dev/null || true
+    PLAY_LOCK_ID=$(play_lock_id)
+    PLAY_LOCK_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
+    printf '%s\n' "$PLAY_LOCK_TOKEN" > "$PLAY_PID" 2>/dev/null || true
 fi
 
 CHUNK_DIR=$(mktemp -d "/tmp/afterwords-cmd-XXXXXX")
 release_play_lock() {
-    if $PLAY_LOCK_OWNED; then
+    if $PLAY_LOCK_OWNED && [ "$(play_lock_id)" = "$PLAY_LOCK_ID" ] && \
+       [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$PLAY_LOCK_TOKEN" ]; then
         rm -f "$PLAY_PID"
-        rm -rf "$PLAY_LOCK"
+        rmdir "$PLAY_LOCK" 2>/dev/null || true
     fi
     rm -rf "$CHUNK_DIR"
 }

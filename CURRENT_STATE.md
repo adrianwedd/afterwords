@@ -27,12 +27,13 @@ Count the public corpus with Git, never the private on-disk directory:
 git ls-files 'voices/*.json' | wc -l
 ```
 
-## Reconciliation candidate
+## Reconciliation candidate (5 December 2026)
 
 The current source candidate is the local branch
 `reconcile/trustworthy-voice-20261123`. It combines the local acquisition work,
 current remote `main`, nonblocking Hermes playback, deterministic project-voice
-routing and a bridge manifest rebased against the inspected M5 Hermes source.
+routing, response-group feed semantics, and a bridge manifest bound to the
+installed Studio Hermes source.
 Use `git rev-parse HEAD` for its exact revision; do not substitute branch name
 for commit identity in a review or deployment receipt.
 
@@ -42,22 +43,27 @@ existing custody. The October findings note was reconciled into `docs/history/`
 as dated evidence. A dirty canonical checkout is therefore not permission to
 clean it.
 
-## Current installed state (inspected 23 November 2026)
+## Current Studio state (reconciliation in progress, 5 December 2026)
 
-- The launchd server was ready with Qwen3 0.6B and 349 on-disk profiles. This is
-  a health observation, not source identity, synthesis, playback or listening
-  acceptance.
-- Automatic playback was muted.
-- The Hermes profile referenced `scripts/afterwords-project-voice.sh`, which was
-  untracked at inspection and is tracked by the candidate.
-- The installed Hermes handler was a hybrid not equal to repository source.
-- The installed native bridge helper was from the preceding revision; the four
-  Hermes consumers were pristine at Hermes `ae2a81ccc00`.
-- Claude and AGy used legacy registered hooks and a legacy worker. Gemini had an
-  unregistered adapter. Cursor was absent. Codex and OpenCode managed watchers
-  were absent; the Codex per-session watcher was stopped.
-- `com.afterwords.tts-feed` was spawn-failed because its plist selected the
-  missing `/opt/homebrew/bin/python3`. See GitHub issue #143.
+- Studio Hermes is commit `a6d60eda2aa6d0bf59189a79647ca8e35600a141`.
+  Revision 4 of the five-file native bridge plus helper was installed and read
+  back; revision 5 adds owner-token playback arbitration and must be installed
+  and accepted from the final candidate before this reconciliation is closed.
+- The native hook was installed transactionally with a retained rollback and
+  loaded after a healthy gateway restart. Its final revision is still subject
+  to the exact-head acceptance run.
+- Managed Claude, Codex, AGy and OpenCode runtime files have been installed.
+  Source tests are evidence for their contracts, not proof that every live
+  client has completed an end-to-end turn.
+- The feed scheduler was deliberately unloaded during reconciliation. A
+  hash-bound, mode-private receipt excluded 4,356 stale logical groups without
+  sending them; no historical backlog was bulk-notified. Six transcript-only
+  Hermes groups remain preserved and are not delivery-eligible.
+- The server launchd job is downloading its pinned Qwen model after the local
+  cache was incomplete. Do not claim operational synthesis until `/health` and
+  a real output artifact have passed after that download.
+- M5 is explicitly deferred by the operator because it is on another network.
+  Studio evidence must not be generalized to M5.
 
 The proposed Hermes installation and rollback are in
 [`docs/operations/installed-runtime-plan.md`](docs/operations/installed-runtime-plan.md).
@@ -83,11 +89,11 @@ are useful evidence. None of them, alone, proves audible or external delivery.
 
 ## Approval boundary
 
-`STRATEGY.md` remains authoritative. Get Adrian's approval before pushing or
-merging `main`, publishing, running setup against the live installation,
-restarting services, changing hook configurations, mutating the live server or
-altering tracked voice assets. Source-only work and isolated staging are not
-deployment.
+`STRATEGY.md` remains authoritative. The current reconciliation goal explicitly
+authorizes pushing, merging, installing, configuring and restarting the scoped
+Afterwords/Hermes components with rollback protection. It does not authorize
+deleting private voice assets, publishing recordings, bulk-sending historical
+feed items, or overwriting unrelated work.
 
 ## Next direction
 

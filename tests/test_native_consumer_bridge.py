@@ -118,7 +118,7 @@ def test_concurrent_task_local_identities_route_through_wrapper_without_bleed(tm
 def test_consumer_releases_lease_on_playback_error(tmp_path):
     lock, pid = tmp_path/'play.lock', tmp_path/'play.pid'
     def fail(path):
-        assert lock.is_dir() and pid.read_text() == str(os.getpid())
+        assert lock.is_dir() and pid.read_text().split()[0] == str(os.getpid())
         raise RuntimeError('captured consumer failure')
     with pytest.raises(RuntimeError):
         bridge.native_playback(fail, 'artifact.wav', mute=tmp_path/'mute', lock=lock, pid=pid)
@@ -176,7 +176,7 @@ def tool(**kwargs):
     path=Path(kwargs['output_path']); path.write_bytes(b'captured speech artifact')
     return json.dumps({'success':True, 'file_path':str(path)})
 def play(path):
-    assert lock.is_dir() and pid.read_text()==str(os.getpid())
+    assert lock.is_dir() and pid.read_text().split()[0]==str(os.getpid())
     plays.append(Path(path).read_bytes().decode())
     return True
 speaker._origin=lambda:SimpleNamespace(text_to_speech_tool=tool)

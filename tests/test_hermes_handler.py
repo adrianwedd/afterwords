@@ -199,6 +199,26 @@ def test_cancellation_stops_playback_before_releasing_lock(tmp_path, monkeypatch
     assert not wav.exists()
 
 
+def test_old_handler_owner_never_releases_replacement_lease(tmp_path, monkeypatch):
+    mod = _load_handler()
+    monkeypatch.setattr(mod, "PLAY_LOCK", tmp_path / "play.lock")
+    monkeypatch.setattr(mod, "PLAY_PID", tmp_path / "play.pid")
+
+    async def replace_lease(_chunks, _voice, session_pool=None):
+        # Simulate owner B acquiring after owner A's lease disappears but before
+        # A's finally block runs.  A must compare lock identity and token.
+        mod.PLAY_PID.unlink()
+        mod.PLAY_LOCK.rmdir()
+        mod.PLAY_LOCK.mkdir()
+        mod.PLAY_PID.write_text("999999 replacement-owner")
+
+    monkeypatch.setattr(mod, "_speak_chunked_inner", replace_lease)
+    asyncio.run(mod._speak_chunked(["hello"], "worf"))
+
+    assert mod.PLAY_LOCK.is_dir()
+    assert mod.PLAY_PID.read_text() == "999999 replacement-owner"
+
+
 def test_partial_handler_output_never_publishes_completion_sidecar(tmp_path, monkeypatch):
     mod = _load_handler()
     monkeypatch.setattr(mod.Path, "home", classmethod(lambda cls: tmp_path))

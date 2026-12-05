@@ -81,7 +81,7 @@ def playback_lease(*, mute=None, lock=None, pid=None, timeout=60):
                             lock.rmdir()
                         continue
                     try:
-                        os.kill(int(holder), 0)
+                        os.kill(int(holder.split(maxsplit=1)[0]), 0)
                     except ProcessLookupError:
                         current = lock.stat()
                         if ((current.st_dev, current.st_ino) == (lease.st_dev, lease.st_ino)

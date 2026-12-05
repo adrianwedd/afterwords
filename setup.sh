@@ -513,20 +513,32 @@ mkdir -p "$ARCHIVE_DIR"
 PLAY_LOCK="/tmp/afterwords-play.lock"
 PLAY_PID="/tmp/afterwords-play.pid"
 MUTE_FILE="/tmp/afterwords-muted"
+PLAY_TOKEN=""
+PLAY_ID=""
+play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
 acquire_play_lock() {
     local w=0
     while ! mkdir "$PLAY_LOCK" 2>/dev/null; do
-        local h; h=$(cat "$PLAY_PID" 2>/dev/null)
-        if [ -z "$h" ]; then sleep 0.05; h=$(cat "$PLAY_PID" 2>/dev/null); fi
-        if [ -z "$h" ] || ! kill -0 "$h" 2>/dev/null; then
-            rm -rf "$PLAY_LOCK" "$PLAY_PID"
+        local observed record h current; observed=$(play_lock_id); record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}
+        if [ -z "$h" ]; then sleep 0.05; record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}; fi
+        current=$(play_lock_id)
+        if { [ -z "$h" ] || ! kill -0 "$h" 2>/dev/null; } && [ -n "$observed" ] && \
+           [ "$current" = "$observed" ] && [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$record" ]; then
+            rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
         else
             sleep 0.3; w=$((w+1)); [ "$w" -gt 200 ] && return 1
         fi
     done
-    echo $$ > "$PLAY_PID"
+    PLAY_ID=$(play_lock_id)
+    PLAY_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
+    printf '%s\n' "$PLAY_TOKEN" > "$PLAY_PID"
 }
-release_play_lock() { rm -f "$PLAY_PID"; rm -rf "$PLAY_LOCK"; }
+release_play_lock() {
+    [ -n "$PLAY_TOKEN" ] && [ "$(play_lock_id)" = "$PLAY_ID" ] && \
+        [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$PLAY_TOKEN" ] || return 0
+    rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
+    PLAY_TOKEN=""; PLAY_ID=""
+}
 
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
     if [ -f "$PIDFILE" ]; then

@@ -231,7 +231,7 @@ def worker_stubs(tmp_path):
     import os
     bindir = tmp_path / 'bin'; bindir.mkdir()
     stubs = {
-        'stat': '#!/bin/bash\ncase "$1" in -f%u) id -u ;; -f%z) wc -c < "$2" ;; esac\n',
+        'stat': '#!/bin/bash\ncase "$1" in -f%u) id -u ;; -f%z) wc -c < "$2" ;; -f) echo 1:1 ;; esac\n',
         'curl': '#!/bin/bash\nwhile [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift; fi; shift; done\n[ -z "${out:-}" ] || head -c 2048 /dev/zero > "$out"\n',
         'afplay': '#!/bin/bash\nexit 0\n',
         'lame': '#!/bin/bash\ncp "${@: -2:1}" "${@: -1}"\n',

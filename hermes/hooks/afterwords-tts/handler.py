@@ -507,7 +507,7 @@ async def handle(event_type: str, context: dict) -> None:
 def _read_pid(pid_file: Path) -> int | None:
     """Read PID from pid_file. Returns None if missing, empty, or non-integer."""
     try:
-        return int(pid_file.read_text().strip())
+        return int(pid_file.read_text().strip().split(maxsplit=1)[0])
     except (ValueError, OSError):
         return None
 
@@ -538,11 +538,19 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
     lock_dir = PLAY_LOCK
     pid_file = PLAY_PID
     waited = 0
+    owned_identity: tuple[int, int] | None = None
+    owner_record = ""
     while True:
         try:
             lock_dir.mkdir()
         except FileExistsError:
             # Read holder PID; if empty/missing, do 50ms TOCTOU recheck.
+            try:
+                observed = lock_dir.stat()
+                observed_identity = (observed.st_dev, observed.st_ino)
+                observed_record = pid_file.read_text().strip() if pid_file.exists() else ""
+            except OSError:
+                continue
             holder_pid = _read_pid(pid_file)
             if holder_pid is None:
                 await asyncio.sleep(0.05)
@@ -559,20 +567,31 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
 
             # Stale lock (dead or no PID) — clear and retry.
             try:
-                pid_file.unlink(missing_ok=True)
-                lock_dir.rmdir()
+                current = lock_dir.stat()
+                current_record = pid_file.read_text().strip() if pid_file.exists() else ""
+                if ((current.st_dev, current.st_ino) == observed_identity
+                        and current_record == observed_record):
+                    pid_file.unlink(missing_ok=True)
+                    lock_dir.rmdir()
             except OSError:
                 pass
             continue
+        owned = lock_dir.stat()
+        owned_identity = (owned.st_dev, owned.st_ino)
         break  # Lock acquired
 
-    pid_file.write_text(str(os.getpid()))
+    owner_record = f"{os.getpid()} {os.getpid()}:{uuid.uuid4().hex}"
+    pid_file.write_text(owner_record)
     try:
         await _speak_chunked_inner(chunks, voice, session_pool=None)
     finally:
         try:
-            pid_file.unlink(missing_ok=True)
-            lock_dir.rmdir()
+            current = lock_dir.stat()
+            current_record = pid_file.read_text().strip()
+            if ((current.st_dev, current.st_ino) == owned_identity
+                    and current_record == owner_record):
+                pid_file.unlink(missing_ok=True)
+                lock_dir.rmdir()
         except OSError:
             pass
 

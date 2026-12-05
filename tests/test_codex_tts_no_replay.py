@@ -84,6 +84,7 @@ def test_codex_event_is_terminal_after_playback_failure_or_worker_crash(tmp_path
         "info = os.stat(sys.argv[-1])\n"
         "if sys.argv[1] == '-f%u': print(info.st_uid)\n"
         "elif sys.argv[1] == '-f%z': print(info.st_size)\n"
+        "elif sys.argv[1:3] == ['-f', '%d:%i']: print(f'{info.st_dev}:{info.st_ino}')\n"
         "else: raise SystemExit(2)\n",
     )
 
@@ -200,7 +201,9 @@ def test_legacy_session_queue_still_plays(tmp_path):
     _executable(fakebin / "stat",
                 f"#!{sys.executable}\nimport os, sys\ninfo = os.stat(sys.argv[-1])\n"
                 "if sys.argv[1] == '-f%u': print(info.st_uid)\n"
-                "elif sys.argv[1] == '-f%z': print(info.st_size)\nelse: raise SystemExit(2)\n")
+                "elif sys.argv[1] == '-f%z': print(info.st_size)\n"
+                "elif sys.argv[1:3] == ['-f', '%d:%i']: print(f'{info.st_dev}:{info.st_ino}')\n"
+                "else: raise SystemExit(2)\n")
     env = dict(os.environ)
     env.pop("AFTERWORDS_RELIABLE_QUEUE", None)
     env.update(

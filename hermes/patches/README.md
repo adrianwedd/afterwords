@@ -39,20 +39,20 @@ python scripts/prepare-hermes-native.py \
   --hermes-root "$HOME/.hermes/hermes-agent" --out NEW_PRIVATE_DIRECTORY
 ```
 
-Staging starts from the recorded pristine base, so it no longer requires a
-pristine checkout: the base is taken from the upstream blob (`git show HEAD:`),
-from an installed copy that still hashes to `before_sha256`, or — for a host
-already carrying this patch — by reverse-applying the patch and checking the
-recovered base against `before_sha256`. Anything the manifest does not recognise
-is refused with `installed source changed`, exactly as before. The staged output
-is then hash-checked against `after_sha256`.
+Staging starts by hashing the live installed file. A pristine file is accepted
+only when it matches `before_sha256`; an already patched file is accepted only
+when it matches a recorded revision and reverse-applies to the recorded base.
+The full 40-character Hermes HEAD must equal `installed_base`. This deliberately
+refuses dirty manifest-owned files instead of hiding them behind `git show`.
+The staged output is then hash-checked against `after_sha256`.
 
-Install only during the approved runtime transition: retain the original four
-files, copy the staged replacements and `afterwords_native.py` into Hermes, and
-start new consumers from the new source. Existing processes retain imported
-modules. Do not claim this bridge is active merely because preparation or tests
-pass. Rollback restores the four original files and removes only the installed
-helper.
+Install only during an approved runtime transition: retain every manifest-owned
+file, copy the staged replacements and `afterwords_native.py` into Hermes, read
+back every hash, and restart affected consumers. Studio currently owns five
+Hermes files plus the helper; the historical M5 layout owns four plus the
+helper. Existing processes retain imported modules. Do not claim this bridge is
+active merely because preparation or tests pass. Rollback restores exactly the
+named retained files and the previous helper state.
 
 ## Post-update verification (two commands, no new framework)
 
@@ -89,7 +89,8 @@ one recorded file layout exists on the target. The historical M5 manifest keeps
 the pre-`speech/` layout at Hermes `ae2a81c`; the Studio manifest targets exact
 Hermes v0.23.6 commit `a6d60eda2aa`, where the command runner and synchronous
 speaker moved to `speech/command_provider.py` and
-`speech/synthesis/speaker.py`. Both are revision 3 and carry the same guarded
+`speech/synthesis/speaker.py`. The Studio manifest is revision 5 and the M5
+manifest is revision 4; both carry the same guarded
 fail-before-audio contract. Give `--variant m5` or `--variant studio` only when
 auditing a known layout explicitly.
 

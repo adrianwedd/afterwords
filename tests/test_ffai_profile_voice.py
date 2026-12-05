@@ -266,10 +266,11 @@ def test_default_profile_still_speaks_as_hermes(tmp_path):
     assert set(voices) == {"seven-of-nine"}, f"default profile spoke as {set(voices)}"
 
 
-def test_delivery_profile_keeps_its_runtime_identity():
-    """Voice lookup strips `ffai-`; delivery (`hermes send -p …`) must not."""
+def test_shell_hook_never_owns_gateway_delivery():
+    """Gateway messaging has one owner; the local shell hook must not send."""
     source = SHELL_HOOK.read_text()
-    assert 'AW_PROFILE="${PROFILE:-}"' in source
+    assert "hermes send" not in source
+    assert "telegram|discord) exit 0" in source
     assert "agent_identity" in (REPO / "voice_resolution.py").read_text()
 
 
