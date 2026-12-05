@@ -298,6 +298,45 @@ def test_actual_agy_worker_voice_none_is_terminal_silence(tmp_path):
     assert not list((tmp_path / 'archive').iterdir())
 
 
+@pytest.mark.parametrize(('mapping', 'expected_voice'), [
+    ('agy: none\ndefault: testvoice\n', None),
+    ('agy: bill-potts\ndefault: wrong\n', 'bill-potts'),
+])
+def test_staged_managed_worker_keeps_casting_and_silence(tmp_path, mapping, expected_voice):
+    """Execute the packaged runtime, not the checkout that supplies its missing files."""
+    import shutil
+    from watcher.manage import FILES
+
+    env, queue, bindir = worker_stubs(tmp_path)
+    runtime = tmp_path/'managed-runtime'
+    for relative in FILES:
+        dest = runtime/relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO/relative, dest)
+    (Path(env['HOME'])/'.afterwords').write_text(mapping)
+    (queue/'event-test.json').write_text(json.dumps({
+        'agent': 'agy', 'project_dir': env['HOME'], 'text': 'Managed runtime probe.',
+    }))
+    calls = tmp_path/'curl-calls'
+    (bindir/'curl').write_text(
+        '#!/bin/bash\n'
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        'while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift; fi; shift; done\n'
+        '[ -z "${out:-}" ] || head -c 2048 /dev/zero > "$out"\n')
+
+    worker = runtime/'.claude/hooks/codex-tts-worker.sh'
+    result = subprocess.run(['bash', str(worker)], env=env, capture_output=True, text=True, timeout=15)
+
+    assert result.returncode == 0, result.stderr
+    assert (queue/'event-test.done').exists()
+    if expected_voice is None:
+        assert not calls.exists()
+        assert not list((tmp_path/'archive').iterdir())
+    else:
+        assert f'voice={expected_voice}' in calls.read_text()
+        assert list((tmp_path/'archive').glob(f'{expected_voice}-*.mp3'))
+
+
 def test_actual_watcher_termination_between_writer_chunks(tmp_path):
     import os
     import shutil
