@@ -397,6 +397,30 @@ def test_worker_termination_preserves_claim_and_releases_drain_lock(tmp_path):
     assert (queue / 'event-test.done').exists()
 
 
+def test_managed_worker_does_not_reap_fresh_empty_playback_lease(tmp_path):
+    """Exercise the installed worker's exact lease function, not an installer copy."""
+    import os
+    import time
+
+    worker = REPO / '.claude/hooks/codex-tts-worker.sh'
+    prefix = worker.read_text().split('\nmkdir -p "$ARCHIVE_DIR"', 1)[0]
+    lock, pid, acquired = tmp_path/'play.lock', tmp_path/'play.pid', tmp_path/'acquired'
+    lock.mkdir()
+    identity = (lock.stat().st_dev, lock.stat().st_ino)
+    env = dict(os.environ, AFTERWORDS_PLAY_LOCK=str(lock), AFTERWORDS_PLAY_PID=str(pid))
+    process = subprocess.Popen(
+        ['bash', '-c', prefix + f'\nacquire_play_lock\ntouch {str(acquired)!r}\nsleep 30'],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(.25)
+        assert not acquired.exists(), 'fresh empty lease was reaped during owner publication'
+        assert process.poll() is None
+        assert (lock.stat().st_dev, lock.stat().st_ino) == identity
+    finally:
+        process.terminate()
+        process.communicate(timeout=5)
+
+
 def test_initial_baseline_crash_does_not_replay_unscanned_history(tmp_path, monkeypatch):
     codex = module('codex'); sessions = tmp_path / 'sessions/2026/01/01'; sessions.mkdir(parents=True)
     for session in ('a', 'b'):

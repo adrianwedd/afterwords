@@ -25,6 +25,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -80,6 +81,7 @@ GLOBAL_AFTERWORDS = Path.home() / ".afterwords"
 MUTE_FILE = Path(os.environ.get("AFTERWORDS_MUTE_FILE", "/tmp/afterwords-muted"))
 PLAY_LOCK = Path(os.environ.get("AFTERWORDS_PLAY_LOCK", "/tmp/afterwords-play.lock"))
 PLAY_PID = Path(os.environ.get("AFTERWORDS_PLAY_PID", "/tmp/afterwords-play.pid"))
+_EMPTY_LEASE_GRACE_SECONDS = 5.0
 
 # Hermes' durable session record.  Gateway hooks carry the exact session id;
 # this database is used only to map that identity to its declared cwd.  Never
@@ -561,6 +563,16 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
                 waited += 1
                 if waited > 200:  # ~60s at 0.3s intervals
                     log.info("Gave up waiting for play lock after %d checks", waited)
+                    return
+                await asyncio.sleep(0.3)
+                continue
+
+            if holder_pid is None and time.time() - observed.st_mtime < _EMPTY_LEASE_GRACE_SECONDS:
+                # Do not reap a new owner that was descheduled between mkdir
+                # and PID publication. Old empty leases remain recoverable.
+                waited += 1
+                if waited > 200:
+                    log.info("Gave up waiting for empty play lock after %d checks", waited)
                     return
                 await asyncio.sleep(0.3)
                 continue

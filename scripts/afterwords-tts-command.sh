@@ -328,6 +328,13 @@ PLAY_LOCK_OWNED=false
 PLAY_LOCK_TOKEN=""
 PLAY_LOCK_ID=""
 play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || stat -c '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
+play_lock_mtime() { stat -f '%m' "$PLAY_LOCK" 2>/dev/null || stat -c '%Y' "$PLAY_LOCK" 2>/dev/null || echo 0; }
+empty_play_lock_is_stale() {
+    local modified now
+    modified=$(play_lock_mtime); now=$(date +%s)
+    case "$modified" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((now - modified)) -ge 5 ]
+}
 
 # Acquire the shared play lock (mkdir-based for atomicity). Failing to get it
 # costs local playback only — never the artifact.
@@ -338,7 +345,8 @@ while $PLAY_OK && ! mkdir "$PLAY_LOCK" 2>/dev/null; do
     HOLDER=${HOLDER_RECORD%% *}
     if [ -z "$HOLDER" ]; then sleep 0.05; HOLDER_RECORD=$(cat "$PLAY_PID" 2>/dev/null || true); HOLDER=${HOLDER_RECORD%% *}; fi
     CURRENT_ID=$(play_lock_id)
-    if { [ -z "$HOLDER" ] || ! kill -0 "$HOLDER" 2>/dev/null; } && \
+    if { { [ -z "$HOLDER" ] && empty_play_lock_is_stale; } || \
+         { [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null; }; } && \
        [ -n "$OBSERVED_ID" ] && [ "$CURRENT_ID" = "$OBSERVED_ID" ] && \
        [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$HOLDER_RECORD" ]; then
         rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true

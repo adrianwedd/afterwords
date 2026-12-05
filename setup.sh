@@ -516,13 +516,21 @@ MUTE_FILE="/tmp/afterwords-muted"
 PLAY_TOKEN=""
 PLAY_ID=""
 play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || stat -c '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
+play_lock_mtime() { stat -f '%m' "$PLAY_LOCK" 2>/dev/null || stat -c '%Y' "$PLAY_LOCK" 2>/dev/null || echo 0; }
+empty_play_lock_is_stale() {
+    local modified now
+    modified=$(play_lock_mtime); now=$(date +%s)
+    case "$modified" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((now - modified)) -ge 5 ]
+}
 acquire_play_lock() {
     local w=0
     while ! mkdir "$PLAY_LOCK" 2>/dev/null; do
         local observed record h current; observed=$(play_lock_id); record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}
         if [ -z "$h" ]; then sleep 0.05; record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}; fi
         current=$(play_lock_id)
-        if { [ -z "$h" ] || ! kill -0 "$h" 2>/dev/null; } && [ -n "$observed" ] && \
+        if { { [ -z "$h" ] && empty_play_lock_is_stale; } || \
+             { [ -n "$h" ] && ! kill -0 "$h" 2>/dev/null; }; } && [ -n "$observed" ] && \
            [ "$current" = "$observed" ] && [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$record" ]; then
             rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
         else

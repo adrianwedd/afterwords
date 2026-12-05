@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import types
 from contextvars import ContextVar
 from concurrent.futures import ThreadPoolExecutor
@@ -263,12 +264,23 @@ def test_preparation_refuses_source_drift_without_creating_output(tmp_path, vari
 def test_empty_stale_lease_is_recovered_after_recheck(tmp_path, pid_file):
     lock, pid = tmp_path/'lock', tmp_path/'pid'
     lock.mkdir()
+    stale = time.time() - 10
+    os.utime(lock, (stale, stale))
     if pid_file:
         pid.touch()
     calls = []
     bridge.native_playback(calls.append, 'speech', mute=tmp_path/'mute', lock=lock, pid=pid, timeout=.2)
     assert calls == ['speech']
     assert not lock.exists() and not pid.exists()
+
+
+def test_fresh_empty_lease_is_not_reaped_during_pid_publication_window(tmp_path):
+    lock, pid = tmp_path/'lock', tmp_path/'pid'
+    lock.mkdir()
+    calls = []
+    bridge.native_playback(calls.append, 'speech', mute=tmp_path/'mute', lock=lock, pid=pid, timeout=.1)
+    assert calls == []
+    assert lock.exists() and not pid.exists()
 
 
 def test_owner_publishing_pid_during_recheck_is_preserved(tmp_path, monkeypatch):

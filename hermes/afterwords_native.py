@@ -11,6 +11,7 @@ import time
 import uuid
 
 _native = ContextVar('afterwords_native_speaker', default=False)
+_EMPTY_LEASE_GRACE_SECONDS = 5.0
 
 
 def native_synthesis(function, *args, **kwargs):
@@ -91,8 +92,14 @@ def playback_lease(*, mute=None, lock=None, pid=None, timeout=60):
                         time.sleep(.05)
                         holder = read_holder()
                     if not holder:
-                        # Match the shared convention: recheck the empty PID
-                        # window, then clear only the same unchanged empty lease.
+                        # A freshly-created directory can remain ownerless while
+                        # its process is descheduled before publishing the PID.
+                        # Reap an empty lease only after the shared grace period.
+                        if time.time() - lease.st_mtime < _EMPTY_LEASE_GRACE_SECONDS:
+                            if time.monotonic() >= deadline:
+                                break
+                            time.sleep(.05)
+                            continue
                         current = lock.stat()
                         if (current.st_dev, current.st_ino) == (lease.st_dev, lease.st_ino) and not read_holder():
                             pid.unlink(missing_ok=True)

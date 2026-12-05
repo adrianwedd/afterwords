@@ -1,13 +1,13 @@
 {
   "installed_base": "ae2a81ccc00e9b7c06301523e5bb09608397149c",
-  "revision": 5,
+  "revision": 6,
   "verified_at": {
     "hermes_commit": "ae2a81ccc00e9b7c06301523e5bb09608397149c",
     "date": "2026-11-23"
   },
   "helper": {
     "path": "afterwords_native.py",
-    "sha256": "03adc4227bf6be8ad02343dbaf60a00da5d896ecb111d6f4194570c84ea79b23"
+    "sha256": "5779ca42f17206afd046f0d6b1020c1c374d251a8c022a09521bc7db16fe880c"
   },
   "files": {
     "tools/tts_command_provider.py": {
