@@ -25,7 +25,7 @@ AFTERWORDS_PYTHON=/Users/adrian/repos/afterwords/.venv/bin/python \
 The `--local-only` flag is material: the direct CLI remains owned by the shell
 hook, while the native handler owns only Hermes' local platform. The installer
 stages and validates both files, retains the prior bytes, atomically installs,
-read-back validates, and rolls back on failure.
+read-back validates, and rolls back transactionally on failure.
 
 Rollback: before installation, preserve the current handler by its exact hash in
 the existing reconciliation custody root. Restore it only if the installed
@@ -35,9 +35,9 @@ is idle. Do not roll back profile configuration or unrelated Hermes files.
 ## Hermes native consumer bridge
 
 Inspected Studio Hermes source is
-`a6d60eda2aa6d0bf59189a79647ca8e35600a141`. Manifest revision 5 owns five
+`a6d60eda2aa6d0bf59189a79647ca8e35600a141`. Manifest revision 6 owns five
 Hermes files plus `afterwords_native.py`; its helper SHA-256 is
-`583be2ac5b1716bfbefaa4495a59bb9750ebcffc945ed5ac018efd0c6addf5b5`.
+`03adc4227bf6be8ad02343dbaf60a00da5d896ecb111d6f4194570c84ea79b23`.
 The manifest records the exact before and after hashes for every owned file.
 
 The patch still applies cleanly to the inspected source. The updated helper

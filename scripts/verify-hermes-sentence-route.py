@@ -106,8 +106,10 @@ def main():
                                         decoded_path=decoded.name,decoded_sha256=hashlib.sha256(decoded.read_bytes()).hexdigest(),
                                         playback_call_seconds=time.perf_counter()-started,**info))
     original_play=voice_mode.play_audio_file
+    original_speaker_play=speaker_module.play_audio_file
     original_path=os.environ.get('PATH','')
     original_owner=os.environ.get('AFTERWORDS_PLAYBACK_OWNER')
+    original_mute_override=os.environ.get('AFTERWORDS_MUTE_FILE')
     try:
         with tempfile.TemporaryDirectory(prefix='afterwords-playback-probe-') as tmp:
             # Detect and suppress any provider-side playback. Native calls are
@@ -117,7 +119,12 @@ def main():
             probe.chmod(0o700)
             os.environ['PATH']=str(probe.parent)+os.pathsep+original_path
             os.environ['AFTERWORDS_PLAYBACK_PROBE_LOG']=str(out/'provider-playback.log')
+            capture_mute=out/'capture-only-muted-flag'
+            os.environ['AFTERWORDS_MUTE_FILE']=str(capture_mute)
+            receipt['capture_mute_override']=str(capture_mute)
+            receipt['global_mute_untouched']=True
             voice_mode.play_audio_file=capture
+            speaker_module.play_audio_file=capture
             if a.agent_prompt:
                 from agent import turn_finalizer
                 receipt['scope']='real Hermes CLI reply with native sentence playback capture'
@@ -175,9 +182,12 @@ def main():
         raise
     finally:
         voice_mode.play_audio_file=original_play
+        speaker_module.play_audio_file=original_speaker_play
         os.environ['PATH']=original_path
         if original_owner is None:os.environ.pop('AFTERWORDS_PLAYBACK_OWNER',None)
         else:os.environ['AFTERWORDS_PLAYBACK_OWNER']=original_owner
+        if original_mute_override is None:os.environ.pop('AFTERWORDS_MUTE_FILE',None)
+        else:os.environ['AFTERWORDS_MUTE_FILE']=original_mute_override
         os.environ.pop('AFTERWORDS_PLAYBACK_PROBE_LOG',None)
         receipt['wall_seconds']=time.perf_counter()-started
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

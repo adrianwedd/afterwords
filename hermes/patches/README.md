@@ -89,8 +89,8 @@ one recorded file layout exists on the target. The historical M5 manifest keeps
 the pre-`speech/` layout at Hermes `ae2a81c`; the Studio manifest targets exact
 Hermes v0.23.6 commit `a6d60eda2aa`, where the command runner and synchronous
 speaker moved to `speech/command_provider.py` and
-`speech/synthesis/speaker.py`. The Studio manifest is revision 5 and the M5
-manifest is revision 4; both carry the same guarded
+`speech/synthesis/speaker.py`. The Studio manifest is revision 6 and the M5
+manifest is revision 5; both carry the same guarded
 fail-before-audio contract. Give `--variant m5` or `--variant studio` only when
 auditing a known layout explicitly.
 

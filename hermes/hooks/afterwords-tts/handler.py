@@ -581,7 +581,16 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
         break  # Lock acquired
 
     owner_record = f"{os.getpid()} {os.getpid()}:{uuid.uuid4().hex}"
-    pid_file.write_text(owner_record)
+    try:
+        pid_file.write_text(owner_record)
+    except BaseException:
+        try:
+            current = lock_dir.stat()
+            if (current.st_dev, current.st_ino) == owned_identity:
+                lock_dir.rmdir()
+        except OSError:
+            pass
+        raise
     try:
         await _speak_chunked_inner(chunks, voice, session_pool=None)
     finally:

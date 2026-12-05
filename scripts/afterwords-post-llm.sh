@@ -41,7 +41,11 @@ acquire_play_lock() {
     done
     PLAY_ID=$(play_lock_id)
     PLAY_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
-    printf '%s\n' "$PLAY_TOKEN" > "$PLAY_PID"
+    if ! printf '%s\n' "$PLAY_TOKEN" > "$PLAY_PID"; then
+        [ "$(play_lock_id)" = "$PLAY_ID" ] && rmdir "$PLAY_LOCK" 2>/dev/null || true
+        PLAY_TOKEN=""; PLAY_ID=""
+        return 1
+    fi
 }
 release_play_lock() {
     [ -n "$PLAY_TOKEN" ] && [ "$(play_lock_id)" = "$PLAY_ID" ] && \

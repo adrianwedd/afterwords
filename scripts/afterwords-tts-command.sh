@@ -356,7 +356,14 @@ if $PLAY_OK; then
     PLAY_LOCK_OWNED=true
     PLAY_LOCK_ID=$(play_lock_id)
     PLAY_LOCK_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
-    printf '%s\n' "$PLAY_LOCK_TOKEN" > "$PLAY_PID" 2>/dev/null || true
+    if ! printf '%s\n' "$PLAY_LOCK_TOKEN" > "$PLAY_PID" 2>/dev/null; then
+        [ "$(play_lock_id)" = "$PLAY_LOCK_ID" ] && rmdir "$PLAY_LOCK" 2>/dev/null || true
+        PLAY_LOCK_OWNED=false
+        PLAY_OK=false
+        PLAY_LOCK_TOKEN=""
+        PLAY_LOCK_ID=""
+        printf 'afterwords: could not publish play-lock ownership — skipping local playback\n' >&2
+    fi
 fi
 
 CHUNK_DIR=$(mktemp -d "/tmp/afterwords-cmd-XXXXXX")

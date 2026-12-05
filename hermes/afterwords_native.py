@@ -8,6 +8,7 @@ from contextvars import ContextVar
 import os
 from pathlib import Path
 import time
+import uuid
 
 _native = ContextVar('afterwords_native_speaker', default=False)
 
@@ -53,12 +54,29 @@ def playback_lease(*, mute=None, lock=None, pid=None, timeout=60):
     pid = Path(pid or os.environ.get('AFTERWORDS_PLAY_PID', '/tmp/afterwords-play.pid'))
     deadline = time.monotonic() + timeout
     owned = False
+    owned_identity = None
+    owner_record = ''
     try:
         while not mute.exists():
             try:
                 lock.mkdir()
+                acquired = lock.stat()
+                owned_identity = (acquired.st_dev, acquired.st_ino)
+                owner_record = f'{os.getpid()} {os.getpid()}:{uuid.uuid4().hex}'
+                try:
+                    pid.write_text(owner_record)
+                except BaseException:
+                    # Publication failed: release only the directory this call
+                    # actually acquired, then fail without allowing playback.
+                    try:
+                        current = lock.stat()
+                        if (current.st_dev, current.st_ino) == owned_identity:
+                            pid.unlink(missing_ok=True)
+                            lock.rmdir()
+                    except OSError:
+                        pass
+                    raise
                 owned = True
-                pid.write_text(str(os.getpid()))
                 break
             except FileExistsError:
                 try:
@@ -97,9 +115,15 @@ def playback_lease(*, mute=None, lock=None, pid=None, timeout=60):
         yield owned and not mute.exists()
     finally:
         if owned:
-            if pid.exists() and pid.read_text().strip() == str(os.getpid()):
-                pid.unlink(missing_ok=True)
-                lock.rmdir()
+            try:
+                current = lock.stat()
+                current_record = pid.read_text().strip()
+                if ((current.st_dev, current.st_ino) == owned_identity
+                        and current_record == owner_record):
+                    pid.unlink(missing_ok=True)
+                    lock.rmdir()
+            except OSError:
+                pass
 
 
 def native_playback(function, path, **lease_options):

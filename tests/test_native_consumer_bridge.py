@@ -125,6 +125,46 @@ def test_consumer_releases_lease_on_playback_error(tmp_path):
     assert not lock.exists() and not pid.exists()
 
 
+def test_old_native_owner_never_releases_same_pid_replacement(tmp_path):
+    """A long-lived gateway can replace a lease without changing its PID."""
+    lock, pid = tmp_path/'play.lock', tmp_path/'play.pid'
+
+    def replace(_path):
+        old_record = pid.read_text()
+        pid.unlink()
+        lock.rmdir()
+        lock.mkdir()
+        replacement = f'{os.getpid()} replacement-owner-token'
+        pid.write_text(replacement)
+        assert replacement != old_record
+        return True
+
+    assert bridge.native_playback(
+        replace, 'artifact.wav', mute=tmp_path/'mute', lock=lock, pid=pid)
+    assert lock.is_dir()
+    assert pid.read_text() == f'{os.getpid()} replacement-owner-token'
+
+
+def test_playback_verifier_refuses_self_authored_manifest(tmp_path):
+    staged = tmp_path/'staged'
+    staged.mkdir()
+    (staged/'preparation.json').write_text(json.dumps({
+        'installed_base': 'not-a-real-commit',
+        'revision': 999,
+        'files': {},
+        'helper': {'path': 'afterwords_native.py', 'sha256': '0'*64},
+    }))
+    (staged/'afterwords_native.py').write_text('forged')
+    result = subprocess.run([
+        sys.executable, str(REPO/'scripts/verify-hermes-playback-invariants.py'),
+        '--hermes-root', str(tmp_path), '--staged', str(staged),
+        '--out', str(tmp_path/'receipt'),
+    ], capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0
+    assert 'does not exactly match one canonical manifest' in result.stderr
+    assert not (tmp_path/'receipt').exists()
+
+
 @pytest.mark.parametrize('mode', ['audible', 'muted', 'occupied'])
 def test_staged_installed_sentence_consumer(tmp_path, mode):
     root = Path.home()/'.hermes/hermes-agent'
