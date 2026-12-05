@@ -128,6 +128,19 @@ esac
 # silently spoke with the default profile's voice (Vixen as seven-of-nine,
 # 2026-10-15). An unresolved voice is a configuration error and fails visibly.
 VOICE="$CONFIG_VOICE"
+# `voice: none` is a declaration (a functional role with no persona), not a
+# missing value. There is no honest artifact for it: Hermes requires a
+# non-empty file, and writing silence would be the placeholder lie. Refuse
+# visibly and leave a diagnostic; callers must not route an unvoiced role here.
+if [ "$VOICE" = "none" ]; then
+    printf 'afterwords: profile "%s" declares voice: none — no speech is defined for this agent\n' \
+        "$PROFILE" >&2
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    printf '%s profile=%s voice=none platform=%s outcome=skipped:voice-none pid=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "$PROFILE" "${HERMES_SESSION_PLATFORM:-}/$DELIVERY" "$$" \
+        >> "$PROFILE_HOME/logs/afterwords-command.log" 2>/dev/null || true
+    exit 3
+fi
 if [ -z "$VOICE" ]; then
     printf 'afterwords: no voice configured for Hermes profile "%s" (%s): set tts.providers.afterwords.voice and keep {voice} in the command template — refusing to fall back to another voice\n' \
         "$PROFILE" "$PROFILE_HOME/config.yaml" >&2
@@ -274,8 +287,8 @@ fi
 
 archive_mp3_sidecar() {
     # $1 = the WAV actually delivered. Archive MP3 + text sidecar of spoken text.
-    local src="$1" stamp archive_dir slug archive_mp3
-    stamp=$(date +%Y%m%d-%H%M%S)
+    local src="$1" stamp archive_dir slug archive_mp3 archive_txt tmp_txt
+    stamp=$(date +%Y%m%d-%H%M%S)-$$-${RANDOM}
     archive_dir="$ARCHIVE_DIR"
     mkdir -p "$archive_dir" 2>/dev/null || true
     slug=$(printf '%s' "$CLEANED" | python3 -c "
@@ -286,8 +299,16 @@ t = t.strip('-')[:60]
 print(t or 'voice')
 " 2>/dev/null || echo "voice")
     archive_mp3="${archive_dir}/${slug}-${stamp}.mp3"
-    lame --quiet -V 2 "$src" "$archive_mp3" 2>/dev/null || true
-    printf '%s\n' "$CLEANED" > "${archive_mp3%.mp3}.txt" 2>/dev/null || true
+    archive_txt="${archive_mp3%.mp3}.txt"
+    tmp_txt="${archive_txt}.tmp.$$"
+    if ! lame --quiet -V 2 "$src" "$archive_mp3" 2>/dev/null || [ ! -s "$archive_mp3" ]; then
+        rm -f "$archive_mp3" "$tmp_txt"
+        return 1
+    fi
+    if ! printf '%s\n' "$CLEANED" > "$tmp_txt" || ! mv "$tmp_txt" "$archive_txt"; then
+        rm -f "$archive_mp3" "$tmp_txt"
+        return 1
+    fi
 }
 
 # ── Platform detection ────────────────────────────────────────────────
@@ -304,15 +325,37 @@ PLAY_PID="${AFTERWORDS_PLAY_PID:-/tmp/afterwords-play.pid}"
 PLAY_OK=false
 if $ASYNC && [ "$PLAYBACK_OWNER" = "provider" ]; then PLAY_OK=true; fi
 PLAY_LOCK_OWNED=false
+PLAY_LOCK_TOKEN=""
+PLAY_LOCK_ID=""
+play_lock_stat() {
+    local bsd_format="$1" gnu_format="$2" value
+    if value=$(stat -f "$bsd_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    if value=$(stat -c "$gnu_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    return 1
+}
+play_lock_id() { play_lock_stat '%d:%i' '%d:%i' || true; }
+play_lock_mtime() { play_lock_stat '%m' '%Y' || echo 0; }
+empty_play_lock_is_stale() {
+    local modified now
+    modified=$(play_lock_mtime); now=$(date +%s)
+    case "$modified" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((now - modified)) -ge 5 ]
+}
 
 # Acquire the shared play lock (mkdir-based for atomicity). Failing to get it
 # costs local playback only — never the artifact.
 WAITED=0
 while $PLAY_OK && ! mkdir "$PLAY_LOCK" 2>/dev/null; do
-    HOLDER=$(cat "$PLAY_PID" 2>/dev/null || true)
-    if [ -z "$HOLDER" ]; then sleep 0.05; HOLDER=$(cat "$PLAY_PID" 2>/dev/null || true); fi
-    if [ -z "$HOLDER" ] || ! kill -0 "$HOLDER" 2>/dev/null; then
-        rm -rf "$PLAY_LOCK" "$PLAY_PID"
+    OBSERVED_ID=$(play_lock_id)
+    HOLDER_RECORD=$(cat "$PLAY_PID" 2>/dev/null || true)
+    HOLDER=${HOLDER_RECORD%% *}
+    if [ -z "$HOLDER" ]; then sleep 0.05; HOLDER_RECORD=$(cat "$PLAY_PID" 2>/dev/null || true); HOLDER=${HOLDER_RECORD%% *}; fi
+    CURRENT_ID=$(play_lock_id)
+    if { { [ -z "$HOLDER" ] && empty_play_lock_is_stale; } || \
+         { [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null; }; } && \
+       [ -n "$OBSERVED_ID" ] && [ "$CURRENT_ID" = "$OBSERVED_ID" ] && \
+       [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$HOLDER_RECORD" ]; then
+        rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
         continue
     fi
     WAITED=$((WAITED + 1))
@@ -325,14 +368,24 @@ while $PLAY_OK && ! mkdir "$PLAY_LOCK" 2>/dev/null; do
 done
 if $PLAY_OK; then
     PLAY_LOCK_OWNED=true
-    bash -c 'echo $PPID' > "$PLAY_PID" 2>/dev/null || true
+    PLAY_LOCK_ID=$(play_lock_id)
+    PLAY_LOCK_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
+    if ! printf '%s\n' "$PLAY_LOCK_TOKEN" > "$PLAY_PID" 2>/dev/null; then
+        [ "$(play_lock_id)" = "$PLAY_LOCK_ID" ] && rmdir "$PLAY_LOCK" 2>/dev/null || true
+        PLAY_LOCK_OWNED=false
+        PLAY_OK=false
+        PLAY_LOCK_TOKEN=""
+        PLAY_LOCK_ID=""
+        printf 'afterwords: could not publish play-lock ownership — skipping local playback\n' >&2
+    fi
 fi
 
 CHUNK_DIR=$(mktemp -d "/tmp/afterwords-cmd-XXXXXX")
 release_play_lock() {
-    if $PLAY_LOCK_OWNED; then
+    if $PLAY_LOCK_OWNED && [ "$(play_lock_id)" = "$PLAY_LOCK_ID" ] && \
+       [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$PLAY_LOCK_TOKEN" ]; then
         rm -f "$PLAY_PID"
-        rm -rf "$PLAY_LOCK"
+        rmdir "$PLAY_LOCK" 2>/dev/null || true
     fi
     rm -rf "$CHUNK_DIR"
 }
@@ -489,11 +542,15 @@ if [ -z "$DELIVERED" ]; then
     fi
 fi
 
-archive_mp3_sidecar "$OUTPUT_PATH"
 printf 'afterwords: delivered %s bytes to %s (%d chunk(s))\n' \
     "$(file_size "$OUTPUT_PATH")" "$OUTPUT_PATH" "$NCHUNKS" >&2
 if $PARTIAL; then
     log_evidence "partial" "$(file_size "$OUTPUT_PATH")"
+    exit 1
+fi
+if ! archive_mp3_sidecar "$OUTPUT_PATH"; then
+    log_evidence "failed:archive" "$(file_size "$OUTPUT_PATH")"
+    printf 'afterwords: complete speech produced but archive publication failed\n' >&2
     exit 1
 fi
 log_evidence "ok" "$(file_size "$OUTPUT_PATH")"

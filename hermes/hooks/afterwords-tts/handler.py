@@ -23,7 +23,9 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -63,6 +65,7 @@ _FETCH_ATTEMPTS = 3
 # shell hook and the Claude/Codex workers all load these — one implementation.
 _STRIP_MODULE = "strip_markdown.py"
 _CHUNK_MODULE = "chunks.py"
+_VOICE_MODULE = "voice_resolution.py"
 
 # Repo root for this deployment, stamped by scripts/install-hermes-hook.sh when
 # handler.py is installed outside the repo (the gateway loads it from
@@ -75,6 +78,33 @@ HERMES_AGENT = "hermes"
 
 # Global fallback config (read from home dir)
 GLOBAL_AFTERWORDS = Path.home() / ".afterwords"
+MUTE_FILE = Path(os.environ.get("AFTERWORDS_MUTE_FILE", "/tmp/afterwords-muted"))
+PLAY_LOCK = Path(os.environ.get("AFTERWORDS_PLAY_LOCK", "/tmp/afterwords-play.lock"))
+PLAY_PID = Path(os.environ.get("AFTERWORDS_PLAY_PID", "/tmp/afterwords-play.pid"))
+_EMPTY_LEASE_GRACE_SECONDS = 5.0
+
+# Hermes' durable session record.  Gateway hooks carry the exact session id;
+# this database is used only to map that identity to its declared cwd.  Never
+# infer identity from the newest lease or most recently active session: a
+# multiplexed gateway can run unrelated conversations concurrently.
+# Explicit test/operator override only.  The normal state DB is derived at call
+# time from Hermes' task-local profile scope; caching HERMES_HOME at import
+# miscasts concurrent profiles served by one gateway process.
+STATE_DB = Path(os.environ["AFTERWORDS_STATE_DB"]) if os.environ.get("AFTERWORDS_STATE_DB") else None
+
+
+def _hermes_home() -> Path:
+    """Return the active Hermes profile home for this task."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home()).expanduser()
+    except (ImportError, RuntimeError, TypeError, ValueError):
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+
+
+def _state_db() -> Path:
+    return STATE_DB if STATE_DB is not None else _hermes_home() / "state.db"
 
 
 def strip_markdown(text: str) -> str:
@@ -192,7 +222,11 @@ def _canonical(filename: str, attr: str):
 def _resolution_report() -> str:
     """Human-readable summary of which canonical helpers resolved, for logs/tests."""
     parts: list[str] = []
-    for filename, attr in ((_STRIP_MODULE, "strip_markdown"), (_CHUNK_MODULE, "chunk_text")):
+    for filename, attr in (
+        (_STRIP_MODULE, "strip_markdown"),
+        (_CHUNK_MODULE, "chunk_text"),
+        (_VOICE_MODULE, "resolve"),
+    ):
         fn, source = _canonical(filename, attr)
         parts.append(f"{filename}={'OK:' + source if fn is not None else 'MISSING (' + source + ')'}")
     return "; ".join(parts)
@@ -254,33 +288,107 @@ def _local_chunk_text(text: str, max_chars: int) -> list[str]:
     return chunks
 
 
+def _session_cwd(session_id: str) -> str:
+    """Return the cwd for *session_id* (read-only, best effort).
+
+    An absent or unknown identity deliberately yields no project.  The caller
+    then uses the configured profile/global voice instead of borrowing another
+    conversation's project.
+    """
+    state_db = _state_db()
+    if not session_id or not state_db.is_file():
+        return ""
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True, timeout=0.5)
+        row = con.execute(
+            "select cwd from sessions where id = ? and cwd is not null and cwd <> ''",
+            (session_id,),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else ""
+    except sqlite3.Error:
+        return ""
+    finally:
+        if con is not None:
+            # A lingering read transaction leaves the DB locked for the next
+            # caller (the handler resolves twice per reply: log line + voice).
+            con.close()
+    return ""
+
+
 def _get_cwd(context: dict) -> str:
-    """Resolve the working directory for .afterwords lookup."""
+    """Resolve the exact working directory carried by this hook event."""
     return (
         context.get("cwd", "")
         or context.get("working_directory", "")
-        or os.environ.get("TERMINAL_CWD", "")
+        or _session_cwd(str(context.get("session_id", "") or ""))
         or str(Path.home())
     )
 
 
-def resolve_voice(context: dict) -> str | None:
-    """Resolve voice from .afterwords files."""
-    cwd = _get_cwd(context)
-    if cwd:
-        project_aw = Path(cwd) / ".afterwords"
-        voice = _read_afterwords(project_aw, HERMES_AGENT)
-        if voice:
-            log.info("Voice resolved from project .afterwords: %s (agent=%s, cwd=%s)", voice, HERMES_AGENT, cwd)
-            return voice
+def _project_dir(context: dict) -> str:
+    """First candidate directory that actually carries a .afterwords file.
 
-    voice = _read_afterwords(GLOBAL_AFTERWORDS, HERMES_AGENT)
-    if voice:
-        log.info("Voice resolved from global ~/.afterwords: %s (agent=%s)", voice, HERMES_AGENT)
-        return voice
+    A candidate is adopted only when the file exists, so a wrong guess (a "."
+    cwd, a stale lease on another project) falls through instead of picking a
+    stray voice. Per-project voice then behaves exactly as the operator
+    configured it, and the global file stays the default-profile fallback.
+    """
+    # Only event-local values are authoritative under a multiplexed gateway.
+    # Process-global TERMINAL_CWD and "most recent session" guesses can belong
+    # to a different concurrent conversation and are intentionally excluded.
+    candidates = (
+        context.get("cwd", ""),
+        context.get("working_directory", ""),
+        _session_cwd(str(context.get("session_id", "") or "")),
+    )
+    for raw in candidates:
+        if not raw:
+            continue
+        try:
+            candidate = Path(raw).expanduser()
+            if (candidate / ".afterwords").is_file():
+                return str(candidate)
+        except OSError:
+            continue
+    return ""
 
-    log.info("No .afterwords match, using server default voice")
-    return None
+
+def _profile_name() -> str:
+    """Runtime profile identity of the process serving this hook.
+
+    Never derived from a directory guess: HERMES_HOME is the profile home the
+    gateway was launched with, and the profile name is preserved verbatim so it
+    can be reported separately from the organisational agent it maps to.
+    """
+    home = str(_hermes_home()).rstrip("/")
+    if "/profiles/" in home:
+        return home.rsplit("/", 1)[-1]
+    return "default"
+
+
+def resolve_voice(context: dict) -> dict:
+    """Resolve voice via the canonical shared resolver (repo-root module).
+
+    Returns the resolver's record: {profile, agent, voice, source, silent,
+    reason}. A named agent (``ffai-*``) with no casting resolves UNRESOLVED and
+    must not borrow the global default; the caller treats that as silence.
+    """
+    profile = str(context.get("profile", "") or "") or _profile_name()
+    project = _project_dir(context)
+    config = _hermes_home() / "config.yaml"
+    fn, source = _canonical("voice_resolution.py", "resolve")
+    if fn is None:
+        # Never guess a voice when the shared resolver is unreachable: speaking
+        # in another agent's voice is the defect this module exists to prevent.
+        log.warning("canonical voice_resolution.py unresolved (%s) — not speaking", source)
+        return {"profile": profile, "agent": profile, "voice": "", "source": "unresolved",
+                "silent": False, "reason": f"resolver unresolved: {source}"}
+    record = fn(profile=profile, project_dir=project, config_path=config)
+    log.info("voice resolution: profile=%s agent=%s voice=%s source=%s silent=%s (%s)",
+             record["profile"], record["agent"], record["voice"] or "-",
+             record["source"], record["silent"], record["reason"])
+    return record
 
 
 def _read_afterwords(path: Path, agent: str) -> str | None:
@@ -370,8 +478,16 @@ async def handle(event_type: str, context: dict) -> None:
         log.info("Afterwords server not reachable: %s", e)
         return
 
-    # Resolve voice from .afterwords files
-    voice = resolve_voice(context)
+    # Resolve voice via the canonical shared resolver
+    resolution = resolve_voice(context)
+    if resolution["silent"]:
+        log.info("voice=none for profile=%s — synthesising nothing", resolution["profile"])
+        return
+    voice = resolution["voice"] or None
+    if not voice and resolution["profile"].startswith("ffai-"):
+        log.warning("unresolved casting for named agent %s (%s) — not speaking",
+                    resolution["profile"], resolution["reason"])
+        return
 
     # Prepare text
     clean_text = strip_markdown(response)
@@ -384,13 +500,16 @@ async def handle(event_type: str, context: dict) -> None:
         return
 
     log.info("Speaking: voice=%s, chunks=%d, total_chars=%d", voice, len(chunks), len(clean_text))
-    asyncio.create_task(_speak_chunked(chunks, voice))
+    # Hermes awaits hook handlers.  Keep synthesis/playback owned by that
+    # lifecycle so cancellation reaches the player and no detached task can
+    # publish a completion sidecar after the turn has been cancelled.
+    await _speak_chunked(chunks, voice)
 
 
 def _read_pid(pid_file: Path) -> int | None:
     """Read PID from pid_file. Returns None if missing, empty, or non-integer."""
     try:
-        return int(pid_file.read_text().strip())
+        return int(pid_file.read_text().strip().split(maxsplit=1)[0])
     except (ValueError, OSError):
         return None
 
@@ -418,14 +537,22 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
     Acquires the same /tmp/afterwords-play.lock as Claude/Codex/AGy workers
     so we don't overlap with other agents' audio playback.
     """
-    lock_dir = Path("/tmp/afterwords-play.lock")
-    pid_file = Path("/tmp/afterwords-play.pid")
+    lock_dir = PLAY_LOCK
+    pid_file = PLAY_PID
     waited = 0
+    owned_identity: tuple[int, int] | None = None
+    owner_record = ""
     while True:
         try:
             lock_dir.mkdir()
         except FileExistsError:
             # Read holder PID; if empty/missing, do 50ms TOCTOU recheck.
+            try:
+                observed = lock_dir.stat()
+                observed_identity = (observed.st_dev, observed.st_ino)
+                observed_record = pid_file.read_text().strip() if pid_file.exists() else ""
+            except OSError:
+                continue
             holder_pid = _read_pid(pid_file)
             if holder_pid is None:
                 await asyncio.sleep(0.05)
@@ -440,43 +567,72 @@ async def _speak_chunked(chunks: list[str], voice: str | None = None) -> None:
                 await asyncio.sleep(0.3)
                 continue
 
+            if holder_pid is None and time.time() - observed.st_mtime < _EMPTY_LEASE_GRACE_SECONDS:
+                # Do not reap a new owner that was descheduled between mkdir
+                # and PID publication. Old empty leases remain recoverable.
+                waited += 1
+                if waited > 200:
+                    log.info("Gave up waiting for empty play lock after %d checks", waited)
+                    return
+                await asyncio.sleep(0.3)
+                continue
+
             # Stale lock (dead or no PID) — clear and retry.
             try:
-                pid_file.unlink(missing_ok=True)
-                lock_dir.rmdir()
+                current = lock_dir.stat()
+                current_record = pid_file.read_text().strip() if pid_file.exists() else ""
+                if ((current.st_dev, current.st_ino) == observed_identity
+                        and current_record == observed_record):
+                    pid_file.unlink(missing_ok=True)
+                    lock_dir.rmdir()
             except OSError:
                 pass
             continue
+        owned = lock_dir.stat()
+        owned_identity = (owned.st_dev, owned.st_ino)
         break  # Lock acquired
 
-    pid_file.write_text(str(os.getpid()))
+    owner_record = f"{os.getpid()} {os.getpid()}:{uuid.uuid4().hex}"
+    try:
+        pid_file.write_text(owner_record)
+    except BaseException:
+        try:
+            current = lock_dir.stat()
+            if (current.st_dev, current.st_ino) == owned_identity:
+                lock_dir.rmdir()
+        except OSError:
+            pass
+        raise
     try:
         await _speak_chunked_inner(chunks, voice, session_pool=None)
     finally:
         try:
-            pid_file.unlink(missing_ok=True)
-            lock_dir.rmdir()
+            current = lock_dir.stat()
+            current_record = pid_file.read_text().strip()
+            if ((current.st_dev, current.st_ino) == owned_identity
+                    and current_record == owner_record):
+                pid_file.unlink(missing_ok=True)
+                lock_dir.rmdir()
         except OSError:
             pass
 
 
 async def _speak_chunked_inner(chunks: list[str], voice: str | None = None, session_pool=None) -> None:
-    """Inner implementation: synthesize chunk N+1 while playing chunk N."""
+    """Synthesize/play all chunks; publish completion only after full archival."""
     tag = uuid.uuid4().hex[:8]
-    archive_dir = Path.home() / ".hermes" / "tts-archive"
-    stamp = f"{voice or 'default'}-{_ts()}"
+    archive_dir = _hermes_home() / "tts-archive"
+    # Second-resolution names collided under concurrent same-voice turns.
+    # A random publication identity keeps every completion set disjoint even
+    # when no stable event id is supplied by the upstream hook payload.
+    stamp = f"{voice or 'default'}-{_ts()}-{tag}"
     archive_base = archive_dir / stamp
-    # Write text sidecar (once)
+    archive_tasks: list[asyncio.Task] = []
+    synth_tasks: set[asyncio.Task] = set()
+    complete = True
+    archived = 0
     try:
         archive_dir.mkdir(parents=True, exist_ok=True)
-        archive_base.with_suffix(".txt").write_text("\n".join(chunks))
-    except OSError:
-        pass  # archiving is best-effort
-
-    archive_tasks: list[asyncio.Task] = []
-    try:
         async with aiohttp.ClientSession() as session:
-            prev_wav: Path | None = None
             prev_task: asyncio.Task | None = None
 
             for i, chunk in enumerate(chunks):
@@ -488,10 +644,12 @@ async def _speak_chunked_inner(chunks: list[str], voice: str | None = None, sess
 
                 # Start synthesizing current chunk
                 curr_task = asyncio.create_task(_fetch_audio(session, url))
+                synth_tasks.add(curr_task)
 
                 # Wait for previous synthesis + play it
                 if prev_task is not None:
                     wav_bytes = await prev_task
+                    synth_tasks.discard(prev_task)
                     prev_task = None
 
                     if wav_bytes and len(wav_bytes) > 1000:
@@ -505,8 +663,11 @@ async def _speak_chunked_inner(chunks: list[str], voice: str | None = None, sess
                         # event loop, and afplay blocks until the audio ends, so
                         # an inline call freezes the whole gateway (keepalive
                         # pongs included) for the length of the clip.
-                        if not Path("/tmp/afterwords-muted").exists():
+                        try:
                             await _play(wav_path)
+                        except asyncio.CancelledError:
+                            wav_path.unlink(missing_ok=True)
+                            raise
 
                         # Keep a reference: an un-referenced task can be garbage
                         # collected mid-flight, dropping the archived MP3. Gathered
@@ -521,33 +682,70 @@ async def _speak_chunked_inner(chunks: list[str], voice: str | None = None, sess
                                 )
                             )
                         )
+                    else:
+                        complete = False
 
                 prev_task = curr_task
 
             # Play the last chunk
             if prev_task is not None:
                 wav_bytes = await prev_task
+                synth_tasks.discard(prev_task)
                 if wav_bytes and len(wav_bytes) > 1000:
                     wav_path = Path(f"/tmp/hermes-hook-tts-{tag}-last.wav")
                     wav_path.write_bytes(wav_bytes)
 
-                    if not Path("/tmp/afterwords-muted").exists():
+                    try:
                         await _play(wav_path)
+                    except asyncio.CancelledError:
+                        wav_path.unlink(missing_ok=True)
+                        raise
 
-                    await asyncio.to_thread(
+                    if await asyncio.to_thread(
                         _archive_wav_and_cleanup,
                         wav_path,
                         f"{stamp}-c{len(chunks)-1}.mp3",
                         archive_dir,
-                    )
+                    ):
+                        archived += 1
+                    else:
+                        complete = False
+                else:
+                    complete = False
 
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         # Fail silently — TTS is a nice-to-have
+        complete = False
         log.warning("TTS playback error: %s", e)
     finally:
+        # Cancellation or an exception must not strand an in-flight request on
+        # the single-GPU server after this turn has relinquished ownership.
+        for task in synth_tasks:
+            task.cancel()
+        if synth_tasks:
+            await asyncio.gather(*synth_tasks, return_exceptions=True)
         # Let in-flight archive jobs finish before the loop can tear down.
         if archive_tasks:
-            await asyncio.gather(*archive_tasks, return_exceptions=True)
+            results = await asyncio.gather(*archive_tasks, return_exceptions=True)
+            archived += sum(result is True for result in results)
+            if any(result is not True for result in results):
+                complete = False
+
+    # The sidecar is the completion marker consumed by downstream archive
+    # tooling. Publish it atomically only when every requested chunk has a
+    # durable audio artifact; partial chunks remain evidence but are never
+    # represented as a complete reply.
+    if complete and archived == len(chunks):
+        sidecar = archive_base.with_suffix(".txt")
+        tmp = sidecar.with_suffix(".txt.tmp")
+        try:
+            tmp.write_text("\n".join(chunks))
+            os.replace(tmp, sidecar)
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            log.warning("TTS completion sidecar failed: %s", exc)
 
 
 def _ts() -> str:
@@ -566,36 +764,53 @@ async def _play(wav_path: Path) -> None:
     timeout drops a perfectly healthy connection with
     ``sent 1011 (internal error) keepalive ping timeout`` -- and the subagent
     monitor, status polling and every other RPC stall behind the audio.
-    Awaiting it in a worker thread keeps sequential chunk order while the loop
-    stays schedulable.
+    An owned asynchronous subprocess keeps the loop schedulable and lets
+    cancellation stop playback before the shared lease is released.
     """
+    # Keep the policy next to the side effect.  Besides making every caller
+    # safe, this closes the race where mute could be toggled after a caller's
+    # check but before afplay starts.
+    if not MUTE_FILE.exists():
+        process = None
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "afplay", str(wav_path),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            await process.wait()
+        except asyncio.CancelledError:
+            if process is not None and process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    process.kill()
+                    await process.wait()
+            raise
+        except Exception as exc:  # playback is a nice-to-have; never fail the turn
+            log.warning("TTS playback failed: %s", exc)
+
+
+def _archive_wav_and_cleanup(wav_path: Path, mp3_name: str, archive_dir: Path) -> bool:
     try:
-        await asyncio.to_thread(
-            subprocess.call,
-            ["afplay", str(wav_path)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception as exc:  # playback is a nice-to-have; never fail the turn
-        log.warning("TTS playback failed: %s", exc)
+        return _archive_wav(wav_path, mp3_name, archive_dir)
+    finally:
+        wav_path.unlink(missing_ok=True)
 
 
-def _archive_wav_and_cleanup(wav_path: Path, mp3_name: str, archive_dir: Path) -> None:
-    _archive_wav(wav_path, mp3_name, archive_dir)
-    wav_path.unlink(missing_ok=True)
-
-
-def _archive_wav(wav_path: Path, mp3_name: str, archive_dir: Path) -> None:
+def _archive_wav(wav_path: Path, mp3_name: str, archive_dir: Path) -> bool:
     """Convert WAV to MP3 in archive dir. Best-effort — never raises."""
     try:
         mp3_path = archive_dir / mp3_name
-        subprocess.call(
+        result = subprocess.call(
             ["lame", "--quiet", "-V", "2", str(wav_path), str(mp3_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        return result == 0 and mp3_path.is_file() and mp3_path.stat().st_size > 0
     except Exception:
-        pass
+        return False
 
 
 async def _fetch_audio(session, url: str) -> bytes | None:

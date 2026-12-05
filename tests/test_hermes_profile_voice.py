@@ -102,8 +102,12 @@ def world(tmp_path):
             sys.stdout.write(str(status))
         PY
         """))
-    for tool in ("lame", "ffmpeg", "hermes"):
+    for tool in ("ffmpeg", "hermes"):
         _write_exe(bindir / tool, "#!/usr/bin/env bash\nexit 0\n")
+    _write_exe(
+        bindir / "lame",
+        '#!/usr/bin/env bash\ncp "${@: -2:1}" "${@: -1}"\n',
+    )
     plays = tmp_path / "afplay.log"
     _write_exe(bindir / "afplay", f'#!/usr/bin/env bash\necho "$@" >> {str(plays)!r}\n')
 

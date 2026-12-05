@@ -32,7 +32,10 @@ def git_apply(cwd, patch, *, reverse=False, include=None):
     """
     cwd = Path(cwd)
     env = {**os.environ, 'GIT_CEILING_DIRECTORIES': str(cwd.resolve().parent)}
-    cmd = ['git', 'apply', '--unsafe-paths']
+    # Compatibility patches may use zero-context hunks.  The manifest binds every
+    # input and output byte, so accepting those hunks does not weaken source
+    # custody: an unrecognised base is rejected before git sees the patch.
+    cmd = ['git', 'apply', '--unsafe-paths', '--unidiff-zero']
     if reverse:
         cmd.append('-R')
     if include:
@@ -68,12 +71,42 @@ def base_from_installed(root, rel, hashes, patch):
 
 
 def resolve_base(root, rel, hashes, patch, parser):
-    base = base_from_git(root, rel, hashes['before_sha256'])
-    if base is None:
-        base = base_from_installed(root, rel, hashes, patch)
+    installed_path = root / rel
+    if not installed_path.is_file():
+        parser.error(f'installed source missing: {rel}')
+    # Live bytes are the custody boundary.  Never hide a user-owned dirty edit
+    # by reading the pristine blob from HEAD first.
+    live_digest = sha256(installed_path)
+    recognised = {
+        hashes['before_sha256'], hashes['after_sha256'], hashes.get('previous_after_sha256'),
+    }
+    if live_digest not in recognised:
+        parser.error(f'installed source changed: {rel}; preserve the live edit and rebase explicitly')
+    base = base_from_installed(root, rel, hashes, patch)
     if base is None:
         parser.error(f'installed source changed: {rel}; rebase and retest the patch')
     return base
+
+
+def require_reviewed_revision(root, manifest, parser):
+    expected = manifest.get('installed_base')
+    verified = manifest.get('verified_at', {}).get('hermes_commit')
+    if not isinstance(expected, str) or len(expected) != 40 or expected != verified:
+        parser.error('manifest must bind one full reviewed Hermes commit')
+    done = subprocess.run(
+        ['git', '-C', str(root), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        prepared = root / 'preparation.json'
+        try:
+            staged_manifest = json.loads(prepared.read_text())
+        except (OSError, json.JSONDecodeError):
+            staged_manifest = None
+        if staged_manifest == manifest:
+            return
+    if done.returncode != 0 or done.stdout.strip() != expected:
+        actual = done.stdout.strip() if done.returncode == 0 else 'not-a-git-checkout'
+        parser.error(f'unreviewed Hermes revision: expected {expected}, found {actual}')
 
 
 def main():
@@ -82,11 +115,25 @@ def main():
     parser.add_argument('--hermes-root', type=Path, required=True)
     parser.add_argument('--out', type=Path, help='stage into this new directory')
     parser.add_argument('--check', action='store_true', help='verify the installed bridge instead')
-    parser.add_argument('--variant', choices=['m5', 'studio'], default='m5')
+    parser.add_argument('--variant', choices=['auto', 'm5', 'studio'], default='auto')
     args = parser.parse_args()
     if bool(args.out) == args.check:
         parser.error('give exactly one of --out or --check')
     repo = Path(__file__).resolve().parents[1]
+    if args.variant == 'auto':
+        candidates = []
+        for candidate in ('m5', 'studio'):
+            candidate_stem = ('native-command-playback'
+                              + ('-studio' if candidate == 'studio' else ''))
+            candidate_manifest = json.loads(
+                (repo/'hermes/patches'/f'{candidate_stem}.json').read_text())
+            if all((args.hermes_root/rel).is_file()
+                   for rel in candidate_manifest['files']):
+                candidates.append(candidate)
+        if len(candidates) != 1:
+            parser.error('cannot select a unique Hermes source layout; '
+                         f'compatible layouts: {candidates or "none"}; give --variant explicitly')
+        args.variant = candidates[0]
     stem = 'native-command-playback' + ('-studio' if args.variant == 'studio' else '')
     manifest = json.loads((repo/'hermes/patches'/f'{stem}.json').read_text())
     patch = repo/'hermes/patches'/f'{stem}.patch'
@@ -96,6 +143,7 @@ def main():
         parser.error(f'{helper.name} does not match the manifest; update the manifest with the helper')
 
     if args.check:
+        require_reviewed_revision(args.hermes_root, manifest, parser)
         report = {'variant': args.variant, 'revision': manifest.get('revision'),
                   'hermes_root': str(args.hermes_root), 'files': {}, 'current': True}
         for rel, hashes in manifest['files'].items():
@@ -121,6 +169,7 @@ def main():
         parser.error('output already exists; preserve previous preparation')
     bases = {rel: resolve_base(args.hermes_root, rel, hashes, patch, parser)
              for rel, hashes in manifest['files'].items()}
+    require_reviewed_revision(args.hermes_root, manifest, parser)
     args.out.mkdir(parents=True, mode=0o700)
     for rel, data in bases.items():
         p = args.out/rel

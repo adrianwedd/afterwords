@@ -22,14 +22,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-PATCHED = ('tools/tts_command_provider.py', 'tools/tts_tool_speaker.py',
-           'hermes_cli/cli_voice_mixin.py', 'hermes_cli/voice.py')
-
 CHILD = r'''
 import json, os, sys
 from pathlib import Path
-sandbox, root, sp, mode, receipt, text = sys.argv[1:7]
-sys.path[:0] = [sandbox, root, sp]
+root, sp, mode, receipt, text = sys.argv[1:6]
+sys.path[:0] = [root, sp]
 import hermes_cli.voice as voice
 calls = {'playback_calls': 0, 'player_success': False}
 real_play = voice.play_audio_file
@@ -48,18 +45,40 @@ Path(receipt).write_text(json.dumps(row))
 '''
 
 
-def build_sandbox(out, staged, root):
-    sandbox = out/'sandbox'
-    for package in ('tools', 'hermes_cli'):
-        (sandbox/package).mkdir(parents=True, exist_ok=True)
-        for child in (root/package).iterdir():
-            link = sandbox/package/child.name
-            rel = f'{package}/{child.name}'
-            if rel in PATCHED:
-                link.write_bytes((staged/rel).read_bytes())
-            else:
-                link.symlink_to(child)
-    return sandbox
+def verify_installed(staged, root, manifest):
+    """Bind the runtime probe to the exact staged and installed bytes."""
+    paths = [*manifest['files'], manifest['helper']['path']]
+    for rel in paths:
+        expected = staged / rel
+        installed = root / rel
+        if not expected.is_file() or not installed.is_file():
+            raise SystemExit(f'missing staged/installed compatibility path: {rel}')
+        if hashlib.sha256(expected.read_bytes()).digest() != hashlib.sha256(installed.read_bytes()).digest():
+            raise SystemExit(f'installed bytes do not match staged candidate: {rel}')
+        recorded = (manifest['helper']['sha256'] if rel == manifest['helper']['path']
+                    else manifest['files'][rel]['after_sha256'])
+        if hashlib.sha256(expected.read_bytes()).hexdigest() != recorded:
+            raise SystemExit(f'staged bytes do not match canonical manifest: {rel}')
+    return paths
+
+
+def canonical_manifest(staged_manifest, root):
+    repo = Path(__file__).resolve().parents[1]
+    candidates = [repo/'hermes/patches/native-command-playback-studio.json',
+                  repo/'hermes/patches/native-command-playback.json']
+    matches = [(path, json.loads(path.read_text())) for path in candidates
+               if json.loads(path.read_text()) == staged_manifest]
+    if len(matches) != 1:
+        raise SystemExit('staged preparation.json does not exactly match one canonical manifest')
+    path, manifest = matches[0]
+    commit = manifest.get('installed_base', '')
+    if len(commit) != 40 or any(ch not in '0123456789abcdef' for ch in commit):
+        raise SystemExit('canonical manifest installed_base is not a full commit')
+    live = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    if live != commit:
+        raise SystemExit(f'live Hermes HEAD {live} does not match canonical manifest {commit}')
+    return path, manifest
 
 
 def main():
@@ -72,8 +91,13 @@ def main():
     args = parser.parse_args()
     if args.out.exists():
         parser.error('output exists; preserve previous attempts')
+    manifest_path = args.staged/'preparation.json'
+    if not manifest_path.is_file():
+        parser.error('staged preparation.json is required')
+    staged_manifest = json.loads(manifest_path.read_text())
+    canonical_path, manifest = canonical_manifest(staged_manifest, args.hermes_root)
+    patched = verify_installed(args.staged, args.hermes_root, manifest)
     args.out.mkdir(parents=True, mode=0o700)
-    sandbox = build_sandbox(args.out, args.staged, args.hermes_root)
     site_packages = next(iter(sorted(
         (Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
     if site_packages is None:
@@ -93,19 +117,20 @@ def main():
         env = {**os.environ, 'AFTERWORDS_PLAY_LOCK': str(lock),
                'AFTERWORDS_PLAY_PID': str(pid), 'AFTERWORDS_MUTE_FILE': str(mute)}
         row_path = lease/'row.json'
-        done = subprocess.run([sys.executable, '-I', str(driver), str(sandbox),
+        done = subprocess.run([sys.executable, '-I', str(driver),
                                str(args.hermes_root), str(site_packages), mode,
                                str(row_path), args.text], env=env, capture_output=True, text=True)
         if done.returncode != 0:
             raise SystemExit(f'{mode}: {done.stderr.strip()}')
         rows.append(json.loads(row_path.read_text()))
-    manifest = json.loads((Path(__file__).resolve().parents[1]/'hermes/patches/'
-                           'native-command-playback.json').read_text())
     receipt = {
         'status': 'playback_invariants_observed_not_acoustic_acceptance',
+        'hermes_commit': manifest.get('installed_base'),
         'manifest_revision': manifest.get('revision'),
+        'canonical_manifest': str(canonical_path.relative_to(Path(__file__).resolve().parents[1])),
+        'canonical_manifest_sha256': hashlib.sha256(canonical_path.read_bytes()).hexdigest(),
         'staged_sha256': {rel: hashlib.sha256((args.staged/rel).read_bytes()).hexdigest()
-                          for rel in PATCHED},
+                          for rel in patched},
         'text': args.text,
         'modes': rows,
         'acoustic_acceptance': False,

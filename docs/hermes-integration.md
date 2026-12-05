@@ -249,7 +249,7 @@ afterwords reload     # rescan voices/ without restart
 
 ## 6. TTS Audio Delivery (external sends)
 
-Afterwords can deliver synthesized audio to messaging platforms (Telegram, Discord) in addition to local playback. Delivery is split by **direction** so each response is sent **exactly once per platform**, and **nothing leaves the machine unless you opt in**.
+Afterwords can deliver synthesized audio to messaging platforms (Telegram, Discord) in addition to local playback. Delivery has one owner per direction, durable per-target state, and **nothing leaves the machine unless you opt in**. Remote APIs expose no idempotency key, so a timed-out attempt is held for explicit reconciliation rather than falsely claimed as exactly-once.
 
 ### Opt-in: the `send_to:` directive
 
@@ -270,25 +270,42 @@ send_to: telegram, discord
 
 ### Split-ownership model
 
-- **Inbound / gateway path** (a remote user messaged the bot via Telegram/Discord). The shell hook (`afterwords-post-llm.sh`) synthesizes inline and replies straight into the **originating chat** using `hermes send -t <platform>:<chat_id>` (falling back to the platform home channel if no `chat_id` is present). This is the single delivery for that response — the watcher does not touch it (see de-dup below).
-- **Outbound / CLI path** (a local session with no originating chat). The hook plays audio locally and does **not** send inline. The **feed watcher** (`tts-feed-send.py`) owns external delivery: it scans the archive and sends to the platform **home channel**, gated by `send_to:`. Per-chat replies are only possible on the inbound path; outbound always goes to the home channel.
+- **Inbound / gateway path** (a remote user messaged the bot via Telegram/Discord). Hermes gateway voice mode owns synthesis and replies to the originating chat. The Afterwords shell hook exits for messaging platforms, preventing duplicate notes, wrong-bot delivery, or a second send to the home channel.
+- **Outbound / local path** (a local CLI, desktop, or agent session). The appropriate hook or watcher plays audio locally and archives completed synthesis. The **feed watcher** (`tts-feed-send.py`) is the only Afterwords component that may relay those archive items externally; it sends to a configured platform home channel and is gated by `send_to:`.
 
 ### Archive + seen-state layout
 
 | Path | Role |
 |------|------|
-| `~/.hermes/tts-archive/` | MP3 + `.txt` sidecar archive (inbound inline path + CLI) — watched |
+| `~/.hermes/tts-archive/` | Completed local Hermes MP3 chunks + response `.txt` sidecar — watched |
 | `~/.claude/tts-archive/` | Claude Code chunked MP3s (`<stem>-c1.mp3`…) + `.txt` sidecar — watched |
 | `~/.hermes/audio_cache/` | `MEDIA:`-allowed delivery dir (MP3 for Discord, OGG/Opus for Telegram) |
 | `~/.hermes/tts-feed-seen.json` | JSON array of seen markers — prevents re-sends |
+| `~/.hermes/tts-feed-attempts.json` | Byte-bound per-target attempt journal written before egress |
 
-Seen markers: hermes-archive files are keyed by **bare filename** (`example-20260529-000000.mp3`); Claude responses are keyed by `claude:<base-stem>` (chunk suffix `-c\d+` stripped).
+Seen markers: current Hermes response groups are keyed by `hermes:<base-stem>` (chunk suffix `-c\d+` stripped); standalone legacy Hermes files retain bare-filename markers. Claude responses are keyed by `claude:<base-stem>`.
 
-### De-dup mechanism
+### Delivery ownership and de-duplication
 
-The inbound inline path archives to `~/.hermes/tts-archive`, which the watcher also scans. To guarantee one delivery, the inline path **pre-seeds** `~/.hermes/tts-feed-seen.json` with the archived file's marker (`<slug>-<stamp>.mp3`) at send time, so the watcher treats it as already-delivered and skips it. Result: inbound is delivered once inline to the originating chat; the watcher only delivers genuinely outbound archive files to the home channel.
+Gateway replies never enter the Afterwords feed lane. Local completed response groups enter it once, under a logical group marker, and per-target success markers prevent a confirmed delivery from being repeated. In-flight attempts are hash-bound and held for reconciliation when remote acceptance is ambiguous.
 
 > `--dry-run` previews delivery without sending and without mutating `tts-feed-seen.json`. When `send_to` is empty, the watcher still marks files seen (so they don't accumulate) and prints `[skip] <name> (no send_to configured)`.
+
+The feed first persists a per-target attempt journal containing the exact
+delivery-media and source-object hashes, then an in-flight marker, before
+egress. It atomically replaces that state with a success marker after confirmed
+CLI acceptance. A recovered in-flight marker
+without success is held for operator reconciliation rather than automatically
+retried: the remote service may have accepted a send whose local command timed
+out. Backlog disposition is separately explicit, quiescence-gated, byte-bound
+to original archive objects and reversible from its private receipt; it never
+deletes or rewrites the source audio or transcript.
+
+After checking the remote service, resolve an indeterminate marker with
+`--resolve-indeterminate SUCCESS_MARKER --resolution delivered|retry --receipt
+PRIVATE_PATH`. This is a non-sending transition bound to the frozen attempt
+journal rather than freshly discovered archive bytes; choose
+`retry` only after confirming non-delivery.
 
 ---
 

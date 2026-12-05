@@ -114,13 +114,16 @@ def _run_shell_hook(tmp_path: Path, response: str, platform: str = "cli"):
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env["HOME"] = str(home)
     env.pop("AFTERWORDS_REPO", None)
+    # An inherited marker from the operator's own Hermes terminal would make the
+    # hook take its gateway early-exit and silently skip every assertion.
+    env.pop("_HERMES_GATEWAY", None)
     env["HERMES_SESSION_PLATFORM"] = platform
 
     # Keep walk-up helper discovery under test, but give the stubbed hook its
     # own playback resources instead of waiting on or cleaning the user's lock.
     hook_dir = tmp_path / "scripts"
     hook_dir.mkdir()
-    for module in (STRIP_MODULE, CHUNKS_MODULE):
+    for module in (STRIP_MODULE, CHUNKS_MODULE, REPO / "voice_resolution.py"):
         (tmp_path / module.name).symlink_to(module)
     hook = hook_dir / SHELL_HOOK.name
     source = SHELL_HOOK.read_text()

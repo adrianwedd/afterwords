@@ -1,21 +1,34 @@
 {
-  "installed_base": "b53c2f6f3249d28be8b910044e59173aec9bcab8",
+  "installed_base": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
+  "revision": 7,
+  "verified_at": {
+    "hermes_commit": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
+    "date": "2026-12-04"
+  },
+  "helper": {
+    "path": "afterwords_native.py",
+    "sha256": "5779ca42f17206afd046f0d6b1020c1c374d251a8c022a09521bc7db16fe880c"
+  },
   "files": {
-    "tools/tts_command_provider.py": {
-      "before_sha256": "c9920d9e9f36e87a69fb7b7f091943107ded34d2ee3bbbb6656debe2a0906a14",
-      "after_sha256": "c5d79b268310974ee205cd875be69d910ab7ea442cf839c5269b4ee700da2c30"
+    "speech/command_provider.py": {
+      "before_sha256": "7e72bbd6949717289f297bd69976e767b11579926c834335dcc7c909b09aad74",
+      "after_sha256": "d52cb8aa70d02494ab354c82aff260fc29e8a28f51f785e2782f8f4138d0d5ed"
     },
-    "tools/tts_tool_speaker.py": {
-      "before_sha256": "12babb03fe2679f4d911badd9641d63d21f7b4f574fe8c403bd0eb22382097fe",
-      "after_sha256": "69898f4d923e466b19c20d75c16471b820fd5938114377b3c67bfad31cea01e6"
+    "speech/synthesis/speaker.py": {
+      "before_sha256": "9bfce2149fbf48310620c90c53016b716e8aee334f5c09a1d840bc235f7f923e",
+      "after_sha256": "f321f0aa753ba0e254cb2542aecfb9ce7f296c38a6a7a2b9d3b07688a6231551"
     },
     "hermes_cli/cli_voice_mixin.py": {
-      "before_sha256": "04840e456a7f2523e17bc966ddccc7988fdef372a68500bfe4a154ce82ba8cb5",
-      "after_sha256": "26332acc87a96a5bc6e662347bc7531c97bb12589b7ffce356499c72965bb8ba"
+      "before_sha256": "0a228043876f93b6490b56f70b77909be1669f3fd0812e682eecf0b7fc013619",
+      "after_sha256": "4769b0e47ccdc645c6214abd5b4c95a170573814fc4c798a16e266617494a0ee"
     },
     "hermes_cli/voice.py": {
-      "before_sha256": "d9897de94b6d25a727a9ccda32260030c6d319c8e81bc5a866db990935f7855a",
-      "after_sha256": "25257fba91d2dee2e24c372c6961698d25624a107ad27eb7b809764fb0e54d3d"
+      "before_sha256": "ff9e972b10dd71300daa8f0d484ffc25550afde4d4c32487faf5d148535d1048",
+      "after_sha256": "e48ddb653b9debf46bd8b161816761e9b8c6d190904713ab07e1f84de8033630"
+    },
+    "gateway/run_turn_persistence.py": {
+      "before_sha256": "f00433aa301bcbd339caddaac41fdf38b2f425dab42625283f1617e235f75a11",
+      "after_sha256": "eb5880fc026280479a443bfd5af1ee6ce89d07e3610decad9735ea46af1a6f06"
     }
   }
 }

@@ -60,8 +60,14 @@ def main():
     # reserving an output directory or installing capture hooks.
     if a.agent_prompt:
         from cli import HermesCLI
-    from tools import tts_tool, voice_mode
-    from tools.tts_tool_speaker import stream_tts_to_speaker
+    from tools import tts_tool
+    try:
+        from speech.voice import mode as voice_mode
+        from speech.synthesis import speaker as speaker_module
+    except ImportError:  # historical Hermes layout
+        from tools import voice_mode
+        from tools import tts_tool_speaker as speaker_module
+    stream_tts_to_speaker = speaker_module.stream_tts_to_speaker
     c=tts_tool._load_tts_config()
     selected=c.get('provider')
     provider=c.get('providers',{}).get(selected,{})
@@ -102,6 +108,7 @@ def main():
     original_play=voice_mode.play_audio_file
     original_path=os.environ.get('PATH','')
     original_owner=os.environ.get('AFTERWORDS_PLAYBACK_OWNER')
+    original_mute_override=os.environ.get('AFTERWORDS_MUTE_FILE')
     try:
         with tempfile.TemporaryDirectory(prefix='afterwords-playback-probe-') as tmp:
             # Detect and suppress any provider-side playback. Native calls are
@@ -111,10 +118,13 @@ def main():
             probe.chmod(0o700)
             os.environ['PATH']=str(probe.parent)+os.pathsep+original_path
             os.environ['AFTERWORDS_PLAYBACK_PROBE_LOG']=str(out/'provider-playback.log')
+            capture_mute=out/'capture-only-muted-flag'
+            os.environ['AFTERWORDS_MUTE_FILE']=str(capture_mute)
+            receipt['capture_mute_override']=str(capture_mute)
+            receipt['global_mute_untouched']=True
             voice_mode.play_audio_file=capture
             if a.agent_prompt:
                 from agent import turn_finalizer
-                from tools import tts_tool_speaker
                 receipt['scope']='real Hermes CLI reply with native sentence playback capture'
                 receipt['prompt']=a.agent_prompt
                 receipt['hook_owners']=[]
@@ -124,7 +134,7 @@ def main():
                         receipt['hook_owners'].append(data.get('tts_playback_owner'))
                     return original_hook(name, logger, **data)
                 turn_finalizer._invoke_hook_safely=observe_hook
-                original_stream=tts_tool_speaker.stream_tts_to_speaker
+                original_stream=speaker_module.stream_tts_to_speaker
                 def observe_stream(*args, **kwargs):
                     display=kwargs.get('display_callback')
                     def observe_sentence(text):
@@ -133,7 +143,7 @@ def main():
                             display(text)
                     kwargs['display_callback']=observe_sentence
                     return original_stream(*args, **kwargs)
-                tts_tool_speaker.stream_tts_to_speaker=observe_stream
+                speaker_module.stream_tts_to_speaker=observe_stream
                 cli=HermesCLI(run_budget=0.50)
                 cli._voice_tts=True
                 receipt['gateway_process_marker']=os.environ.get('_HERMES_GATEWAY')
@@ -153,7 +163,7 @@ def main():
                 finally:
                     cli._release_active_session()
                     turn_finalizer._invoke_hook_safely=original_hook
-                    tts_tool_speaker.stream_tts_to_speaker=original_stream
+                    speaker_module.stream_tts_to_speaker=original_stream
             else:
                 q=queue.Queue();q.put(a.text);q.put(None)
                 stop=threading.Event();done=threading.Event()
@@ -173,6 +183,8 @@ def main():
         os.environ['PATH']=original_path
         if original_owner is None:os.environ.pop('AFTERWORDS_PLAYBACK_OWNER',None)
         else:os.environ['AFTERWORDS_PLAYBACK_OWNER']=original_owner
+        if original_mute_override is None:os.environ.pop('AFTERWORDS_MUTE_FILE',None)
+        else:os.environ['AFTERWORDS_MUTE_FILE']=original_mute_override
         os.environ.pop('AFTERWORDS_PLAYBACK_PROBE_LOG',None)
         receipt['wall_seconds']=time.perf_counter()-started
         (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

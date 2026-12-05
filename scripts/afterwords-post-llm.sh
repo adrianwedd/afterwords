@@ -23,20 +23,50 @@ AFTERWORDS_URL="http://127.0.0.1:${PORT}"
 MUTE_FILE="/tmp/afterwords-muted"   # `afterwords mute` toggles this; skip local playback when present
 PLAY_LOCK="${AFTERWORDS_PLAY_LOCK:-/tmp/afterwords-play.lock}"
 PLAY_PID="${AFTERWORDS_PLAY_PID:-/tmp/afterwords-play.pid}"
+PLAY_TOKEN=""
+PLAY_ID=""
+play_lock_stat() {
+    local bsd_format="$1" gnu_format="$2" value
+    if value=$(stat -f "$bsd_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    if value=$(stat -c "$gnu_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    return 1
+}
+play_lock_id() { play_lock_stat '%d:%i' '%d:%i' || true; }
+play_lock_mtime() { play_lock_stat '%m' '%Y' || echo 0; }
+empty_play_lock_is_stale() {
+    local modified now
+    modified=$(play_lock_mtime); now=$(date +%s)
+    case "$modified" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((now - modified)) -ge 5 ]
+}
 acquire_play_lock() {
     local w=0
     while ! mkdir "$PLAY_LOCK" 2>/dev/null; do
-        local h; h=$(cat "$PLAY_PID" 2>/dev/null)
-        if [ -z "$h" ]; then sleep 0.05; h=$(cat "$PLAY_PID" 2>/dev/null); fi
-        if [ -z "$h" ] || ! kill -0 "$h" 2>/dev/null; then
-            rm -rf "$PLAY_LOCK" "$PLAY_PID"
+        local observed record h current; observed=$(play_lock_id); record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}
+        if [ -z "$h" ]; then sleep 0.05; record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}; fi
+        current=$(play_lock_id)
+        if { { [ -z "$h" ] && empty_play_lock_is_stale; } || \
+             { [ -n "$h" ] && ! kill -0 "$h" 2>/dev/null; }; } && [ -n "$observed" ] && \
+           [ "$current" = "$observed" ] && [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$record" ]; then
+            rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
         else
             sleep 0.3; w=$((w+1)); [ "$w" -gt 200 ] && return 1
         fi
     done
-    echo $$ > "$PLAY_PID"
+    PLAY_ID=$(play_lock_id)
+    PLAY_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
+    if ! printf '%s\n' "$PLAY_TOKEN" > "$PLAY_PID"; then
+        [ "$(play_lock_id)" = "$PLAY_ID" ] && rmdir "$PLAY_LOCK" 2>/dev/null || true
+        PLAY_TOKEN=""; PLAY_ID=""
+        return 1
+    fi
 }
-release_play_lock() { rm -f "$PLAY_PID"; rm -rf "$PLAY_LOCK"; }
+release_play_lock() {
+    [ -n "$PLAY_TOKEN" ] && [ "$(play_lock_id)" = "$PLAY_ID" ] && \
+        [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$PLAY_TOKEN" ] || return 0
+    rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
+    PLAY_TOKEN=""; PLAY_ID=""
+}
 AFTERWORDS_HEALTH="$AFTERWORDS_URL/health"
 TTS_ENDPOINT="$AFTERWORDS_URL/synthesize"
 CHUNK_CHARS=400
@@ -81,10 +111,10 @@ import sys, json
 d = json.load(sys.stdin)
 print(d.get('platform', '') or d.get('extra', {}).get('platform', ''))
 " 2>/dev/null || true)
-CHAT_ID=$(printf '%s' "$PAYLOAD" | python3 -c "
+SESSION_ID=$(printf '%s' "$PAYLOAD" | python3 -c "
 import sys, json
 d = json.load(sys.stdin)
-print(d.get('chat_id', '') or d.get('extra', {}).get('chat_id', ''))
+print(d.get('session_id', '') or d.get('extra', {}).get('session_id', ''))
 " 2>/dev/null || true)
 
 # Direct CLI can share a config with a gateway native hook. Select the shell
@@ -140,7 +170,6 @@ fi
 #   TTS provider = tts.providers.afterwords with voice_compatible: true).
 # The hook must NOT also synthesize/send for chats on voice mode — that is
 # the dual-send bug (2026-10-15): duplicate notes, wrong bot, wrong chat.
-MSG_PLATFORM=false
 case "$PLATFORM" in
     telegram|discord) exit 0 ;;   # gateway voice mode owns delivery
     slack|signal|matrix|whatsapp|email|sms|feishu|wecom|yuanbao) exit 0 ;;
@@ -205,214 +234,122 @@ if ! curl -s --max-time 2 "$AFTERWORDS_HEALTH" > /dev/null 2>&1; then
 fi
 
 # ── Resolve voice ──────────────────────────────────────────────────────────
-# Priority: project .afterwords (agent key → default:) → global ~/.afterwords (agent key → default:) → server default
-resolve_voice() {
-# Voice key follows the firing profile (payload "profile", resolved by the
-# gateway at fire time). The default profile speaks as the "hermes" agent;
-# named profiles (vixen, ...) use their own key, falling back to hermes.
-    local agent="$PROFILE"
-    case "$agent" in ""|"default"|"hermes") agent="hermes" ;;
-    esac
-
-    local voice=""
-    local aw_file=""
-
-    # CWD from payload, then pwd, then home
-    local cwd="${CWD:-$(pwd)}"
-    if [ -n "$cwd" ] && [ -f "${cwd}/.afterwords" ]; then
-        aw_file="${cwd}/.afterwords"
-    elif [ -f "$HOME/.afterwords" ]; then
-        aw_file="$HOME/.afterwords"
-    fi
-
-    if [ -n "$aw_file" ] && grep -q ':' "$aw_file" 2>/dev/null; then
-        voice=$(awk -v agent="$agent" '
-            function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-            {
-                pos = 0
-                for (i = 1; i <= length($0); i++) {
-                    if (substr($0, i, 1) == ":") pos = i
-                }
-                if (!pos) next
-                key = trim(substr($0, 1, pos - 1))
-                val = trim(substr($0, pos + 1))
-                if (agent != "" && key == agent) { print val; found = 1; exit }
-                if (key == "default" && fallback == "") fallback = val
-            }
-            END { if (!found && fallback != "") print fallback }
-        ' "$aw_file" 2>/dev/null)
-    elif [ -n "$aw_file" ]; then
-        voice=$(grep -v '^[[:space:]]*$\|^[[:space:]]*#' "$aw_file" | head -1 | tr -d '[:space:]' 2>/dev/null || true)
-    fi
-
-    echo "${voice}"
+# ONE implementation, shared with the gateway hook: repo-root
+# `voice_resolution.py`. It owns the precedence (project .afterwords agent key
+# → profile config voice → global ~/.afterwords → [non-FFAI only] default:),
+# the runtime-profile ↔ organisational-agent mapping, and the fail-closed rule
+# for named agents. Do not re-derive any of that here.
+#
+# Exact session id → declared cwd, read-only. The payload `cwd` is Hermes'
+# TERMINAL_CWD ('.' for a profile whose terminal.cwd is relative), so it is
+# often the profile home rather than the project the work happened in.
+session_cwd() {
+    [ -n "${SESSION_ID:-}" ] || return 0
+    local db="${HERMES_HOME:-$HOME/.hermes}/state.db"
+    [ -f "$db" ] || return 0
+    command -v sqlite3 >/dev/null 2>&1 || return 0
+    local session_hex
+    session_hex=$(printf '%s' "$SESSION_ID" | od -An -tx1 | tr -d ' \n')
+    [ -n "$session_hex" ] || return 0
+    sqlite3 -readonly "$db" \
+        "select cwd from sessions where id = cast(X'$session_hex' as text) and cwd is not null and cwd <> '' limit 1" \
+        2>/dev/null || true
 }
 
-VOICE="${AFTERWORDS_VOICE:-$(resolve_voice)}"
+# The project the turn actually ran in: an explicit payload cwd that carries a
+# .afterwords, else the exact session's declared cwd if it carries one, else
+# nothing (the resolver then uses profile/global casting).
+project_dir() {
+    local candidate="${CWD:-}"
+    if [ -n "$candidate" ] && [ -f "${candidate}/.afterwords" ]; then
+        printf '%s' "$candidate"
+        return 0
+    fi
+    if [ -n "${SESSION_ID:-}" ]; then
+        candidate="$(session_cwd)"
+        if [ -n "$candidate" ] && [ -f "${candidate}/.afterwords" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+# Same resolution as the strip/chunk helpers: repo copy first, then the
+# setup.sh-installed shim dir. Never guess a voice without the canonical module.
+VOICE_RESOLVER=""
+if [ -n "$AFTERWORDS_REPO_ROOT" ] && [ -f "$AFTERWORDS_REPO_ROOT/voice_resolution.py" ]; then
+    VOICE_RESOLVER="$AFTERWORDS_REPO_ROOT/voice_resolution.py"
+elif [ -f "$HOME/.claude/hooks/voice_resolution.py" ]; then
+    VOICE_RESOLVER="$HOME/.claude/hooks/voice_resolution.py"
+fi
+PROFILE_HOME="${HERMES_HOME:-$HOME/.hermes}"
+VOICE_LOG="$PROFILE_HOME/logs/afterwords-voice.log"
+
+if [ ! -f "$VOICE_RESOLVER" ]; then
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    printf '%s profile=%s outcome=skipped:resolver-missing path=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "$VOICE_RESOLVER" \
+        >> "$VOICE_LOG" 2>/dev/null || true
+    exit 0
+fi
+
+RESOLUTION=$(python3 "$VOICE_RESOLVER" --profile "${PROFILE:-}" \
+    --project "$(project_dir)" --config "$PROFILE_HOME/config.yaml" --json 2>/dev/null || true)
+VOICE=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print(json.load(sys.stdin).get('voice', ''))" 2>/dev/null || true)
+VOICE_SOURCE=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print(json.load(sys.stdin).get('source', ''))" 2>/dev/null || true)
+VOICE_SILENT=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print('1' if json.load(sys.stdin).get('silent') else '')" 2>/dev/null || true)
+VOICE_REASON=$(printf '%s' "$RESOLUTION" | python3 -c \
+    "import sys, json; print(json.load(sys.stdin).get('reason', ''))" 2>/dev/null || true)
+
+# An explicit AFTERWORDS_VOICE still wins for manual runs; it is never a
+# fallback for an unresolved identity.
+if [ -n "${AFTERWORDS_VOICE:-}" ]; then
+    VOICE="$AFTERWORDS_VOICE"
+    VOICE_SOURCE="env"
+    VOICE_SILENT=""
+    [ "$VOICE" = "none" ] && VOICE_SILENT=1
+fi
+
+# `voice: none` is a declaration (a functional role with no persona): synthesise
+# nothing. Never demote it to the file's default voice.
+if [ -n "$VOICE_SILENT" ] || [ "${VOICE:-}" = "none" ]; then
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    printf '%s profile=%s source=%s outcome=silent:voice-none reason=%s\n' \
+        "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "${VOICE_SOURCE:-}" "$VOICE_REASON" \
+        >> "$VOICE_LOG" 2>/dev/null || true
+    exit 0
+fi
+
+# A named agent with no casting must not speak in somebody else's voice. Any
+# other profile keeps the historical behaviour (server default) when nothing
+# declares a voice.
+if [ -z "$VOICE" ]; then
+    mkdir -p "$PROFILE_HOME/logs" 2>/dev/null || true
+    case "${PROFILE:-}" in
+        ffai-*)
+            printf '%s profile=%s source=%s outcome=skipped:unresolved reason=%s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "${VOICE_SOURCE:-}" "$VOICE_REASON" \
+                >> "$VOICE_LOG" 2>/dev/null || true
+            exit 0
+            ;;
+        *)
+            printf '%s profile=%s source=%s outcome=server-default reason=%s\n' \
+                "$(date '+%Y-%m-%d %H:%M:%S')" "${PROFILE:-}" "${VOICE_SOURCE:-}" "$VOICE_REASON" \
+                >> "$VOICE_LOG" 2>/dev/null || true
+            ;;
+    esac
+fi
+
 VOICE_PARAM=""
 if [ -n "$VOICE" ]; then
     VOICE_ENC=$(python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))" "$VOICE" 2>/dev/null || echo "")
     [ -n "$VOICE_ENC" ] && VOICE_PARAM="&voice=${VOICE_ENC}"
 fi
 
-# ── Messaging platform path: synthesize full audio, send as attachment ──
-if $MSG_PLATFORM; then
-    # ── Dedup: skip if we already sent audio for this exact text recently ──
-    # Compaction/retry loops can re-fire this hook with the same response text
-    # hundreds of times. Hash the text to detect duplicates and throttle.
-    # /tmp is shared: refuse a symlinked or foreign-owned dedup dir (same
-    # hardening as the queue dirs) — but proceed WITHOUT dedup rather than
-    # dropping the send.
-    DEDUP_DIR="/tmp/afterwords-dedup"
-    DEDUP_OK=true
-    if [ -L "$DEDUP_DIR" ]; then
-        DEDUP_OK=false
-    else
-        mkdir -p "$DEDUP_DIR" 2>/dev/null || true
-        chmod 700 "$DEDUP_DIR" 2>/dev/null || true
-        # stat -f%u is BSD (macOS); stat -c%u is GNU (Linux)
-        DEDUP_UID=$(stat -f%u "$DEDUP_DIR" 2>/dev/null || stat -c%u "$DEDUP_DIR" 2>/dev/null || echo "")
-        if [ ! -d "$DEDUP_DIR" ] || [ "$DEDUP_UID" != "$(id -u)" ]; then
-            DEDUP_OK=false
-        fi
-    fi
-    DEDUP_FILE=""
-    if $DEDUP_OK; then
-        # Expire stale markers so the dir does not accumulate forever
-        find "$DEDUP_DIR" -type f -mmin +60 -delete 2>/dev/null || true
-        TEXT_HASH=$(printf '%s' "$CLEAN" | python3 -c "
-import sys, hashlib
-print(hashlib.sha256(sys.stdin.read().encode()).hexdigest()[:16])
-" 2>/dev/null || echo "$(date +%s)$$")
-        DEDUP_FILE="${DEDUP_DIR}/${PLATFORM}-${TEXT_HASH}"
-        NOW_S=$(date +%s)
-        # Atomic claim via noclobber: concurrent re-fires with the same text
-        # race on this create, so create-or-fail picks a single winner instead
-        # of a check-then-write gap letting several through.
-        if ! (set -o noclobber; printf '%s\n' "$NOW_S" > "$DEDUP_FILE") 2>/dev/null; then
-            # Marker already exists: skip if we sent this text in the last 60s
-            # stat -f%m is BSD (macOS); stat -c%Y is GNU (Linux)
-            FILE_S=$(stat -f%m "$DEDUP_FILE" 2>/dev/null || stat -c%Y "$DEDUP_FILE" 2>/dev/null || echo 0)
-            AGE_S=$(( NOW_S - FILE_S ))
-            if [ "$AGE_S" -lt 60 ]; then
-                exit 0
-            fi
-            # Stale marker: refresh it and proceed
-            printf '%s\n' "$NOW_S" > "$DEDUP_FILE" 2>/dev/null || true
-        fi
-    fi
-
-    # Messaging delivery runs DETACHED: the hook returns instantly (inside the
-# reply-turn budget) and a background job does the synth+send with no turn
-# timeout above it. A wedged server delays voice notes; it can no longer
-# blackhole them, block the turn, or die mid-send to the 30s callback cap.
-    STAMP_ID="$$-$(date +%s)"
-    STAMP=$(date +%Y%m%d-%H%M%S)
-    SLUG=$(printf '%s' "$CLEAN" | python3 -c "
-import sys, re
-t = sys.stdin.read().strip().lower()
-t = re.sub(r'[^a-z0-9]+', '-', t)
-t = t.strip('-')[:60]
-print(t or 'voice')
-" 2>/dev/null || echo "voice")
-    ARCHIVE_DIR="$HOME/.hermes/tts-archive"
-    AUDIO_CACHE_DIR="$HOME/.hermes/audio_cache"
-    mkdir -p "$ARCHIVE_DIR" "$AUDIO_CACHE_DIR"
-    if [ -n "$CHAT_ID" ]; then
-        SEND_TARGET="${PLATFORM}:${CHAT_ID}"
-    else
-        SEND_TARGET="$PLATFORM"
-    fi
-    # Dual-send guard: a reply that already carries an audio-delivery marker
-    # (agent-managed voice notes) must not ALSO be auto-synthesized here.
-    # Tested against the RAW PAYLOAD — the stripper consumes markers from CLEAN.
-    case "$PAYLOAD" in
-        *"[[audio_as_voice]]"*|*"MEDIA:"*) exit 0 ;;
-    esac
-
-    JOB_DIR="$HOME/.hermes/cache/aw-jobs"
-    mkdir -p "$JOB_DIR"
-    JOB_SCRIPT="$JOB_DIR/aw-send-$STAMP_ID.sh"
-    CHLIST="$JOB_DIR/chunks-$STAMP_ID.txt"
-    printf '%s' "$CLEAN" | python3 -c "
-import sys, re
-t = sys.stdin.read().strip()
-parts, buf = [], ''
-for para in re.split(r'(?<=[.!?]) +|\n+', t):
-    if buf and len(buf) + 1 + len(para) > 380:
-        parts.append(buf); buf = para
-    else:
-        buf = (buf + ' ' + para).strip()
-if buf: parts.append(buf)
-for p_ in parts[:6]:
-    print(p_.replace('\n', ' '))
-" > "$CHLIST" 2>/dev/null || true
-    [ -s "$CHLIST" ] || printf '%s' "$CLEAN" | head -c 380 > "$CHLIST"
-
-    # Hand the job its parameters as exported env: with set -u active in the
-    # parent, an UNQUOTED heredoc expands $JOB_LOG at write time and dies
-    # unbound — leaving an EMPTY job file (the exact silent-vixen bug). A
-    # quoted heredoc plus env passing has no runtime expansion at all.
-    export AW_PROFILE="${PROFILE:-}"
-    export AW_JOB_ID="$STAMP_ID" AW_SLUG="$SLUG" AW_STAMP="$STAMP" \
-        AW_ARCHIVE="$ARCHIVE_DIR" AW_CACHE="$AUDIO_CACHE_DIR" \
-        AW_TARGET="$SEND_TARGET" AW_ENDPOINT="$TTS_ENDPOINT" \
-        AW_VOICE="$VOICE_PARAM" AW_DEDUP="${DEDUP_FILE:-}" AW_CHLIST="$CHLIST"
-
-    cat > "$JOB_SCRIPT" <<'JOBEOF'
-#!/bin/bash
-# Detached afterwords delivery job (spawned by afterwords-post-llm.sh)
-JOB_LOG="$HOME/.hermes/cache/aw-jobs/job-$AW_JOB_ID.log"
-echo "$(date '+%H:%M:%S') job $AW_JOB_ID start target=$AW_TARGET" >> "$JOB_LOG"
-MSG_WORKDIR=$(mktemp -d /tmp/afterwords-msg.XXXXXX)
-CHUNK_N=0
-while IFS= read -r CHUNK; do
-    [ -z "$CHUNK" ] && continue
-    CHUNK_ENC=$(python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))" "$CHUNK" 2>/dev/null || true)
-    [ -z "$CHUNK_ENC" ] && continue
-    CHUNK_WAV="$MSG_WORKDIR/chunk-$CHUNK_N.wav"
-    CHUNK_OGG="$AW_CACHE/${AW_SLUG}-${AW_STAMP}-c${CHUNK_N}.ogg"
-    HTTP=$(curl -s --max-time 120 -w "%{http_code}" -o "$CHUNK_WAV" "${AW_ENDPOINT}?text=${CHUNK_ENC}${AW_VOICE}" 2>/dev/null || echo "000")
-    if [ "$HTTP" = "200" ] && [ -s "$CHUNK_WAV" ]; then
-        ffmpeg -y -i "$CHUNK_WAV" -c:a libopus -b:a 64k "$CHUNK_OGG" 2>/dev/null || true
-        lame --quiet -V 2 "$CHUNK_WAV" "${AW_ARCHIVE}/${AW_SLUG}-${AW_STAMP}-c${CHUNK_N}.mp3" 2>/dev/null || true
-        printf '%s\n' "$CHUNK" > "${AW_ARCHIVE}/${AW_SLUG}-${AW_STAMP}-c${CHUNK_N}.txt" 2>/dev/null || true
-        SEND_OK=false
-        for ATTEMPT in 1 2 3; do
-            if [ -n "$AW_PROFILE" ] && [ "$AW_PROFILE" != "default" ]; then
-                HERMES_SEND=(hermes -p "$AW_PROFILE" send)
-            else
-                HERMES_SEND=(hermes send)
-            fi
-            if "${HERMES_SEND[@]}" -t "$AW_TARGET" "MEDIA:$CHUNK_OGG" >>"$JOB_LOG" 2>&1; then
-                SEND_OK=true; break
-            fi
-            echo "$(date '+%H:%M:%S') chunk$CHUNK_N send attempt $ATTEMPT failed" >> "$JOB_LOG"
-            sleep 15
-        done
-        if $SEND_OK; then
-            echo "$(date '+%H:%M:%S') chunk$CHUNK_N sent" >> "$JOB_LOG"
-        else
-            echo "$(date '+%H:%M:%S') chunk$CHUNK_N PERMANENT send failure" >> "$JOB_LOG"
-            [ -n "$AW_DEDUP" ] && rm -f "$AW_DEDUP"
-        fi
-    fi
-    CHUNK_N=$((CHUNK_N + 1))
-done < "$AW_CHLIST"
-rm -rf "$MSG_WORKDIR"
-grep -q "PERMANENT" "$JOB_LOG" 2>/dev/null || rm -f "$AW_CHLIST" "$0"
-JOBEOF
-    chmod +x "$JOB_SCRIPT"
-    nohup bash "$JOB_SCRIPT" >/dev/null 2>&1 &
-    disown || true
-    exit 0
-fi
-
-# ── CLI: Chunked pipelinefi
-
-# ── CLI: Chunked pipeline
-# ── CLI: Chunked pipeline
 # ── CLI: Chunked pipeline: synth N+1 while playing N ────────────────────
 acquire_play_lock || exit 0
 CHUNK_DIR=$(mktemp -d "/tmp/hermes-tts-chunks-XXXXXX")

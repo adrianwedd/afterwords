@@ -231,7 +231,7 @@ def worker_stubs(tmp_path):
     import os
     bindir = tmp_path / 'bin'; bindir.mkdir()
     stubs = {
-        'stat': '#!/bin/bash\ncase "$1" in -f%u) id -u ;; -f%z) wc -c < "$2" ;; esac\n',
+        'stat': '#!/bin/bash\ncase "$1" in -f%u) id -u ;; -f%z) wc -c < "$2" ;; -f) echo 1:1 ;; esac\n',
         'curl': '#!/bin/bash\nwhile [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift; fi; shift; done\n[ -z "${out:-}" ] || head -c 2048 /dev/zero > "$out"\n',
         'afplay': '#!/bin/bash\nexit 0\n',
         'lame': '#!/bin/bash\ncp "${@: -2:1}" "${@: -1}"\n',
@@ -275,6 +275,66 @@ def test_worker_encoder_failure_does_not_replay_successful_playback(tmp_path):
     assert (queue / 'event-test.done').exists()
     assert not (queue / 'event-test.claimed').exists()
     assert 'speech played; MP3 archive incomplete' in result.stderr
+    assert not list((tmp_path / 'archive').glob('*.txt'))
+
+
+def test_actual_agy_worker_voice_none_is_terminal_silence(tmp_path):
+    env, queue, bindir = worker_stubs(tmp_path)
+    (Path(env['HOME']) / '.afterwords').write_text('agy: none\ndefault: testvoice\n')
+    (queue / 'event-test.json').write_text(json.dumps({
+        'agent': 'agy', 'project_dir': env['HOME'], 'text': 'Must remain silent.',
+    }))
+    called = tmp_path / 'curl-called'
+    (bindir / 'curl').write_text(f'#!/bin/bash\ntouch "{called}"\nexit 99\n')
+
+    result = subprocess.run(
+        ['bash', str(REPO / '.claude/hooks/codex-tts-worker.sh')],
+        env=env, capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (queue / 'event-test.done').exists()
+    assert not called.exists()
+    assert not list((tmp_path / 'archive').iterdir())
+
+
+@pytest.mark.parametrize(('mapping', 'expected_voice'), [
+    ('agy: none\ndefault: testvoice\n', None),
+    ('agy: bill-potts\ndefault: wrong\n', 'bill-potts'),
+])
+def test_staged_managed_worker_keeps_casting_and_silence(tmp_path, mapping, expected_voice):
+    """Execute the packaged runtime, not the checkout that supplies its missing files."""
+    import shutil
+    from watcher.manage import FILES
+
+    env, queue, bindir = worker_stubs(tmp_path)
+    runtime = tmp_path/'managed-runtime'
+    for relative in FILES:
+        dest = runtime/relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO/relative, dest)
+    (Path(env['HOME'])/'.afterwords').write_text(mapping)
+    (queue/'event-test.json').write_text(json.dumps({
+        'agent': 'agy', 'project_dir': env['HOME'], 'text': 'Managed runtime probe.',
+    }))
+    calls = tmp_path/'curl-calls'
+    (bindir/'curl').write_text(
+        '#!/bin/bash\n'
+        f'printf "%s\\n" "$*" >> "{calls}"\n'
+        'while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; shift; fi; shift; done\n'
+        '[ -z "${out:-}" ] || head -c 2048 /dev/zero > "$out"\n')
+
+    worker = runtime/'.claude/hooks/codex-tts-worker.sh'
+    result = subprocess.run(['bash', str(worker)], env=env, capture_output=True, text=True, timeout=15)
+
+    assert result.returncode == 0, result.stderr
+    assert (queue/'event-test.done').exists()
+    if expected_voice is None:
+        assert not calls.exists()
+        assert not list((tmp_path/'archive').iterdir())
+    else:
+        assert f'voice={expected_voice}' in calls.read_text()
+        assert list((tmp_path/'archive').glob(f'{expected_voice}-*.mp3'))
 
 
 def test_actual_watcher_termination_between_writer_chunks(tmp_path):
@@ -335,6 +395,53 @@ def test_worker_termination_preserves_claim_and_releases_drain_lock(tmp_path):
     result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert (queue / 'event-test.done').exists()
+
+
+def test_managed_worker_does_not_reap_fresh_empty_playback_lease(tmp_path):
+    """Exercise the installed worker's exact lease function, not an installer copy."""
+    import os
+    import time
+
+    worker = REPO / '.claude/hooks/codex-tts-worker.sh'
+    prefix = worker.read_text().split('\nmkdir -p "$ARCHIVE_DIR"', 1)[0]
+    lock, pid, acquired = tmp_path/'play.lock', tmp_path/'play.pid', tmp_path/'acquired'
+    lock.mkdir()
+    identity = (lock.stat().st_dev, lock.stat().st_ino)
+    env = dict(os.environ, AFTERWORDS_PLAY_LOCK=str(lock), AFTERWORDS_PLAY_PID=str(pid))
+    process = subprocess.Popen(
+        ['bash', '-c', prefix + f'\nacquire_play_lock\ntouch {str(acquired)!r}\nsleep 30'],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(.25)
+        assert not acquired.exists(), 'fresh empty lease was reaped during owner publication'
+        assert process.poll() is None
+        assert (lock.stat().st_dev, lock.stat().st_ino) == identity
+    finally:
+        process.terminate()
+        process.communicate(timeout=5)
+
+
+def test_managed_worker_discards_failed_stat_dialect_output(tmp_path):
+    """GNU stat may print a partial filesystem report before its BSD probe fails."""
+    import os
+
+    worker = REPO / '.claude/hooks/codex-tts-worker.sh'
+    prefix = worker.read_text().split('\nmkdir -p "$ARCHIVE_DIR"', 1)[0]
+    lock, bindir = tmp_path/'play.lock', tmp_path/'bin'
+    lock.mkdir(); bindir.mkdir()
+    stat = bindir/'stat'
+    stat.write_text(
+        '#!/bin/bash\n'
+        'if [ "$1" = -f ]; then echo poison-from-failed-bsd-probe; exit 1; fi\n'
+        'if [ "$2" = "%d:%i" ]; then echo 7:9; else echo 1234567890; fi\n')
+    stat.chmod(0o755)
+    env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}',
+               AFTERWORDS_PLAY_LOCK=str(lock), AFTERWORDS_PLAY_PID=str(tmp_path/'pid'))
+    result = subprocess.run(
+        ['bash', '-c', prefix + '\nplay_lock_id\nplay_lock_mtime'],
+        env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['7:9', '1234567890']
 
 
 def test_initial_baseline_crash_does_not_replay_unscanned_history(tmp_path, monkeypatch):

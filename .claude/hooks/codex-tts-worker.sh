@@ -25,20 +25,50 @@ fi
 MUTE_FILE="${AFTERWORDS_MUTE_FILE:-/tmp/afterwords-muted}"   # `afterwords mute` toggles this; skip local playback when present
 PLAY_LOCK="${AFTERWORDS_PLAY_LOCK:-/tmp/afterwords-play.lock}"
 PLAY_PID="${AFTERWORDS_PLAY_PID:-/tmp/afterwords-play.pid}"
+PLAY_TOKEN=""
+PLAY_ID=""
+play_lock_stat() {
+    local bsd_format="$1" gnu_format="$2" value
+    if value=$(stat -f "$bsd_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    if value=$(stat -c "$gnu_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    return 1
+}
+play_lock_id() { play_lock_stat '%d:%i' '%d:%i' || true; }
+play_lock_mtime() { play_lock_stat '%m' '%Y' || echo 0; }
+empty_play_lock_is_stale() {
+    local modified now
+    modified=$(play_lock_mtime); now=$(date +%s)
+    case "$modified" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((now - modified)) -ge 5 ]
+}
 acquire_play_lock() {
     local w=0
     while ! mkdir "$PLAY_LOCK" 2>/dev/null; do
-        local h; h=$(cat "$PLAY_PID" 2>/dev/null)
-        if [ -z "$h" ]; then sleep 0.05; h=$(cat "$PLAY_PID" 2>/dev/null); fi
-        if [ -z "$h" ] || ! kill -0 "$h" 2>/dev/null; then
-            rm -rf "$PLAY_LOCK" "$PLAY_PID"
+        local observed record h current; observed=$(play_lock_id); record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}
+        if [ -z "$h" ]; then sleep 0.05; record=$(cat "$PLAY_PID" 2>/dev/null || true); h=${record%% *}; fi
+        current=$(play_lock_id)
+        if { { [ -z "$h" ] && empty_play_lock_is_stale; } || \
+             { [ -n "$h" ] && ! kill -0 "$h" 2>/dev/null; }; } && [ -n "$observed" ] && \
+           [ "$current" = "$observed" ] && [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$record" ]; then
+            rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
         else
             sleep 0.3; w=$((w+1)); [ "$w" -gt 200 ] && return 1
         fi
     done
-    echo $$ > "$PLAY_PID"
+    PLAY_ID=$(play_lock_id)
+    PLAY_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
+    if ! printf '%s\n' "$PLAY_TOKEN" > "$PLAY_PID"; then
+        [ "$(play_lock_id)" = "$PLAY_ID" ] && rmdir "$PLAY_LOCK" 2>/dev/null || true
+        PLAY_TOKEN=""; PLAY_ID=""
+        return 1
+    fi
 }
-release_play_lock() { rm -f "$PLAY_PID"; rm -rf "$PLAY_LOCK"; }
+release_play_lock() {
+    [ -n "$PLAY_TOKEN" ] && [ "$(play_lock_id)" = "$PLAY_ID" ] && \
+        [ "$(cat "$PLAY_PID" 2>/dev/null || true)" = "$PLAY_TOKEN" ] || return 0
+    rm -f "$PLAY_PID"; rmdir "$PLAY_LOCK" 2>/dev/null || true
+    PLAY_TOKEN=""; PLAY_ID=""
+}
 
 mkdir -p "$ARCHIVE_DIR"
 if [ -L "$QUEUEDIR" ]; then
@@ -144,36 +174,20 @@ while true; do
     ENCODED=$(python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))" "$TEXT" 2>/dev/null) || continue
     STAMP=$(date +%Y%m%d-%H%M%S)-$$-$RANDOM
 
-    VOICE=""
-    AW_FILE=""
-    if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/.afterwords" ]; then
-        AW_FILE="$PROJECT_DIR/.afterwords"
-    elif [ -f "$HOME/.afterwords" ]; then
-        AW_FILE="$HOME/.afterwords"
-    fi
-
-    if [ -n "$AW_FILE" ]; then
-        if grep -q ':' "$AW_FILE" 2>/dev/null; then
-            # Mapping mode. Split on the final colon so keys may contain colons.
-            VOICE=$(awk -v agent="$AGENT" '
-                function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-                /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-                {
-                    pos = 0
-                    for (i = 1; i <= length($0); i++) {
-                        if (substr($0, i, 1) == ":") pos = i
-                    }
-                    if (!pos) next
-                    key = trim(substr($0, 1, pos - 1))
-                    val = trim(substr($0, pos + 1))
-                    if (agent != "" && key == agent) { print val; found = 1; exit }
-                    if (key == "default" && fallback == "") fallback = val
-                }
-                END { if (!found && fallback != "") print fallback }
-            ' "$AW_FILE" 2>/dev/null)
-        else
-            VOICE=$(head -1 "$AW_FILE" 2>/dev/null | tr -d '[:space:]')
+    # One resolver for Codex, AGy and every other durable queue producer.
+    # In particular, `voice: none` is a successful silent completion, never a
+    # request for a literal voice called "none".
+    RESOLUTION=$(python3 "$REPO_DIR/voice_resolution.py" --profile "${AGENT:-default}" \
+        --project "$PROJECT_DIR" --global-file "$HOME/.afterwords" --json 2>/dev/null) || RESOLUTION=""
+    VOICE=$(printf '%s' "$RESOLUTION" | python3 -c \
+        'import json,sys; print(json.load(sys.stdin).get("voice", ""))' 2>/dev/null) || VOICE=""
+    SILENT=$(printf '%s' "$RESOLUTION" | python3 -c \
+        'import json,sys; print("1" if json.load(sys.stdin).get("silent") else "0")' 2>/dev/null) || SILENT="0"
+    if [ "$SILENT" = "1" ]; then
+        if [ "${AFTERWORDS_RELIABLE_QUEUE:-0}" = "1" ]; then
+            mv "$ITEM" "${ITEM_BASE}.done" || exit 1
         fi
+        continue
     fi
 
     if [ -z "$VOICE" ]; then
@@ -209,7 +223,6 @@ print(json.dumps({
     mkdir -p "$CHUNK_DIR"
 
     ARCHIVE_BASE="$ARCHIVE_DIR/${VOICE:-default}-${STAMP}"
-    printf '%s\n' "$TEXT" > "${ARCHIVE_BASE}.txt"
 
     # Collect sentence-boundary chunks (Bash 3.2-compatible: no mapfile).
     NCHUNKS=0
@@ -347,6 +360,14 @@ print(json.dumps({
         # Archive failure is diagnostic; partial playback is terminal .failed.
         if [ "$PLAYBACK_OK" = "1" ] && [ "$NCHUNKS" -gt 0 ] && [ "$DELIVERED_CHUNKS" -eq "$NCHUNKS" ]; then
             [ "$ARCHIVE_OK" = "1" ] || echo "afterwords: speech played; MP3 archive incomplete for this item" >&2
+            if [ "$ARCHIVE_OK" = "1" ]; then
+                printf '%s\n' "$TEXT" > "${ARCHIVE_BASE}.txt.tmp" && \
+                    mv "${ARCHIVE_BASE}.txt.tmp" "${ARCHIVE_BASE}.txt" || {
+                        rm -f "${ARCHIVE_BASE}.txt.tmp"
+                        echo "afterwords: completion sidecar publication failed" >&2
+                        ARCHIVE_OK=0
+                    }
+            fi
             mv "$ITEM" "${ITEM_BASE}.done" || exit 1
         elif [ "$PLAYBACK_ATTEMPTED" = "1" ]; then
             echo "afterwords: partial Codex speech delivery; parked without replay" >&2
