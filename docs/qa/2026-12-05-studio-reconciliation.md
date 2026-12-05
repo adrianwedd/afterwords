@@ -6,7 +6,8 @@ remote-human claims.
 
 ## Accepted identities
 
-- Afterwords repair head containing the final runtime code: `37acad9ec9b4334b174cbb55856ad83d8eeb51b4`.
+- Afterwords repair head containing the final runtime code:
+  `4954d0da0d173ae7ca40ca52e5c172dc024a3025`.
 - Studio Hermes source: `a6d60eda2aa6d0bf59189a79647ca8e35600a141`.
 - Native bridge: Studio manifest revision 6, five Hermes files plus
   `afterwords_native.py`; `prepare-hermes-native.py --variant studio --check`
@@ -68,5 +69,7 @@ casting and `voice: none` to fail open even though repo-local tests passed. The
 packaging list, installed runtime, status agreement, and isolated packaged-worker
 tests were corrected before acceptance.
 
-The canonical source suite completed at the final documented tree with 1,123
-passed and 2 skipped. The final exact head must also pass CI before merge.
+The canonical source suite completed with 1,123 passed and 2 skipped. Linux CI
+then exposed a BSD/GNU `stat` portability gap in the new lock-identity helper;
+the helper gained a GNU fallback and the forced-fallback concurrency matrix
+passes locally. The final exact head must also pass CI before merge.

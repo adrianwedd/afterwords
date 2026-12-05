@@ -24,8 +24,9 @@ AFTERWORDS_PYTHON=/Users/adrian/repos/afterwords/.venv/bin/python \
 
 The `--local-only` flag is material: the direct CLI remains owned by the shell
 hook, while the native handler owns only Hermes' local platform. The installer
-stages and validates both files, retains the prior bytes, atomically installs,
-read-back validates, and rolls back transactionally on failure.
+stages and validates both files, retains the prior bytes, installs each staged
+file by atomic rename, read-back validates, and rolls back transactionally on
+failure.
 
 Rollback: before installation, preserve the current handler by its exact hash in
 the existing reconciliation custody root. Restore it only if the installed
