@@ -36,14 +36,16 @@ is idle. Do not roll back profile configuration or unrelated Hermes files.
 ## Hermes native consumer bridge
 
 Inspected Studio Hermes source is
-`a6d60eda2aa6d0bf59189a79647ca8e35600a141`. Manifest revision 6 owns five
+`a6d60eda2aa6d0bf59189a79647ca8e35600a141`. Manifest revision 7 owns five
 Hermes files plus `afterwords_native.py`; its helper SHA-256 is
-`03adc4227bf6be8ad02343dbaf60a00da5d896ecb111d6f4194570c84ea79b23`.
+`5779ca42f17206afd046f0d6b1020c1c374d251a8c022a09521bc7db16fe880c`.
 The manifest records the exact before and after hashes for every owned file.
 
 The patch still applies cleanly to the inspected source. The updated helper
 exports Hermes' task-local session ID and runtime cwd into the scrubbed command
-child; it does not consult process-global recency. Focused staging, missing
+child; it does not consult process-global recency. Fresh empty playback leases
+are protected for five seconds across native, hook, provider and managed-worker
+owners, while older empty leases remain recoverable. Focused staging, missing
 bridge, incomplete bridge, mute, occupied-lock and playback tests pass.
 
 Installation is a named-file, hash-guarded copy from a fresh staged directory.

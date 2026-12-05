@@ -46,9 +46,10 @@ clean it.
 ## Current Studio state (accepted operationally, 5 December 2026)
 
 - Studio Hermes is commit `a6d60eda2aa6d0bf59189a79647ca8e35600a141`.
-  Revision 6 of the five-file native bridge plus helper is installed, hash
+  Revision 7 of the five-file native bridge plus helper is installed, hash
   current, loaded after gateway restart, and protected by exact owner-token and
-  lock-inode arbitration.
+  lock-inode arbitration. Empty-owner recovery now has a five-second age gate,
+  preventing a descheduled owner from being reaped before PID publication.
 - The native hook was installed transactionally with a retained rollback and
   loaded after a healthy gateway restart. Installed sentence-route capture
   produced both requested artifacts without physical playback, and the
