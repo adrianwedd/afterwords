@@ -421,6 +421,29 @@ def test_managed_worker_does_not_reap_fresh_empty_playback_lease(tmp_path):
         process.communicate(timeout=5)
 
 
+def test_managed_worker_discards_failed_stat_dialect_output(tmp_path):
+    """GNU stat may print a partial filesystem report before its BSD probe fails."""
+    import os
+
+    worker = REPO / '.claude/hooks/codex-tts-worker.sh'
+    prefix = worker.read_text().split('\nmkdir -p "$ARCHIVE_DIR"', 1)[0]
+    lock, bindir = tmp_path/'play.lock', tmp_path/'bin'
+    lock.mkdir(); bindir.mkdir()
+    stat = bindir/'stat'
+    stat.write_text(
+        '#!/bin/bash\n'
+        'if [ "$1" = -f ]; then echo poison-from-failed-bsd-probe; exit 1; fi\n'
+        'if [ "$2" = "%d:%i" ]; then echo 7:9; else echo 1234567890; fi\n')
+    stat.chmod(0o755)
+    env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}',
+               AFTERWORDS_PLAY_LOCK=str(lock), AFTERWORDS_PLAY_PID=str(tmp_path/'pid'))
+    result = subprocess.run(
+        ['bash', '-c', prefix + '\nplay_lock_id\nplay_lock_mtime'],
+        env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ['7:9', '1234567890']
+
+
 def test_initial_baseline_crash_does_not_replay_unscanned_history(tmp_path, monkeypatch):
     codex = module('codex'); sessions = tmp_path / 'sessions/2026/01/01'; sessions.mkdir(parents=True)
     for session in ('a', 'b'):

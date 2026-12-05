@@ -515,8 +515,14 @@ PLAY_PID="/tmp/afterwords-play.pid"
 MUTE_FILE="/tmp/afterwords-muted"
 PLAY_TOKEN=""
 PLAY_ID=""
-play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || stat -c '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
-play_lock_mtime() { stat -f '%m' "$PLAY_LOCK" 2>/dev/null || stat -c '%Y' "$PLAY_LOCK" 2>/dev/null || echo 0; }
+play_lock_stat() {
+    local bsd_format="$1" gnu_format="$2" value
+    if value=$(stat -f "$bsd_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    if value=$(stat -c "$gnu_format" "$PLAY_LOCK" 2>/dev/null); then printf '%s\n' "$value"; return; fi
+    return 1
+}
+play_lock_id() { play_lock_stat '%d:%i' '%d:%i' || true; }
+play_lock_mtime() { play_lock_stat '%m' '%Y' || echo 0; }
 empty_play_lock_is_stale() {
     local modified now
     modified=$(play_lock_mtime); now=$(date +%s)
