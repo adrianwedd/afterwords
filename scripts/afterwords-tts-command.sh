@@ -327,7 +327,7 @@ if $ASYNC && [ "$PLAYBACK_OWNER" = "provider" ]; then PLAY_OK=true; fi
 PLAY_LOCK_OWNED=false
 PLAY_LOCK_TOKEN=""
 PLAY_LOCK_ID=""
-play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
+play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || stat -c '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
 
 # Acquire the shared play lock (mkdir-based for atomicity). Failing to get it
 # costs local playback only — never the artifact.

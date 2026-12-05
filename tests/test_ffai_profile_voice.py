@@ -181,6 +181,12 @@ def _run_hook(tmp_path: Path, *, profile: str, cwd: str, session_id: str,
     _write_exe(bindir / "curl", _curl_stub(log))
     for tool in ("afplay", "lame", "ffmpeg", "hermes"):
         _write_exe(bindir / tool, "#!/usr/bin/env bash\nexit 0\n")
+    # Exercise the GNU fallback even on macOS: reject BSD `stat -f`, accept
+    # `stat -c` with a stable identity for the currently owned lock.
+    _write_exe(bindir / "stat", "#!/usr/bin/env bash\n"
+               "[ \"$1\" = -f ] && exit 1\n"
+               "[ \"$1\" = -c ] && { echo 1:1; exit 0; }\n"
+               "exit 2\n")
 
     parts = _environment(tmp_path, profile=profile, project_afterwords=project_afterwords,
                          profile_voice=profile_voice)

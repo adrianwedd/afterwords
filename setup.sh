@@ -515,7 +515,7 @@ PLAY_PID="/tmp/afterwords-play.pid"
 MUTE_FILE="/tmp/afterwords-muted"
 PLAY_TOKEN=""
 PLAY_ID=""
-play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
+play_lock_id() { stat -f '%d:%i' "$PLAY_LOCK" 2>/dev/null || stat -c '%d:%i' "$PLAY_LOCK" 2>/dev/null || true; }
 acquire_play_lock() {
     local w=0
     while ! mkdir "$PLAY_LOCK" 2>/dev/null; do
