@@ -70,7 +70,7 @@ casting and `voice: none` to fail open even though repo-local tests passed. The
 packaging list, installed runtime, status agreement, and isolated packaged-worker
 tests were corrected before acceptance.
 
-The canonical source suite completed with 1,123 passed and 2 skipped. Linux CI
+The canonical source suite completed with 1,125 passed and 2 skipped. Linux CI
 then exposed a BSD/GNU `stat` portability gap in the new lock-identity helper;
 the helper gained a GNU fallback and the forced-fallback concurrency matrix
 passes locally. The final exact head must also pass CI before merge.
