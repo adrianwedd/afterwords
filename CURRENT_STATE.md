@@ -98,8 +98,8 @@ substitution in
 
 The default locks now select `filelock` 4.3.3, and the installed production
 environment matches without a service restart. The isolated Drama environment
-uses `filelock` 4.2.1 and `opentelemetry-api` 1.45.2. The installed CPU acoustic
-audit environment uses `filelock` 4.2.1, `setuptools` 84.1.0, Torch 2.13.0 and
+uses `filelock` 4.3.3 and `opentelemetry-api` 1.45.2. The installed CPU acoustic
+audit environment uses `filelock` 4.3.3, `setuptools` 84.1.0, Torch 2.13.0 and
 torchaudio 2.11.1; an actual 16 kHz to 8 kHz resample and the audit CLI import
 both pass.
 
