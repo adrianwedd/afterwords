@@ -17,6 +17,7 @@
 #   setup-cloud  Configure cloud API key and URL
 #   codex-hook   Manage the repo-local Codex CLI watcher
 #   integrations  Check detected agent integration configuration and runtime
+#   expressive   Manage the optional on-demand expressive research services
 #   uninstall    Remove the service/CLI and optionally setup-managed integrations
 #
 set -uo pipefail
@@ -1576,6 +1577,9 @@ cmd_help() {
     echo -e "    ${CYAN}integrations${NC}  Check detected agent hook and watcher installation"
     echo -e "    ${CYAN}codex-hook start${NC}  Speak Codex CLI responses (run inside Codex)"
     echo -e "    ${CYAN}codex-hook stop${NC}   Stop the Codex watcher"
+    echo -e "    ${CYAN}expressive status${NC}  Inspect optional on-demand expressive services"
+    echo -e "    ${CYAN}expressive start${NC}   Start local expressive API + sidecar (--with-m5 is explicit)"
+    echo -e "    ${CYAN}expressive stop${NC}    Stop expressive services; production remains running"
     echo
     echo -e "  ${BOLD}Setup${NC}"
     echo -e "    ${CYAN}configure${NC}         Show or change server settings (--with-1.7b, --speak-full, --speak-default, --bind)"
@@ -1632,6 +1636,7 @@ case "$COMMAND" in
     mute)        cmd_mute "$@" ;;
     watchers)    "${AFTERWORDS_PYTHON:-python3}" "$REPO_DIR/watcher/manage.py" "$@" ;;
     integrations) "${AFTERWORDS_PYTHON:-python3}" "$REPO_DIR/scripts/integrations-status.py" ;;
+    expressive) "${AFTERWORDS_PYTHON:-python3}" "$REPO_DIR/scripts/expressive-services.py" "$@" ;;
     codex-hook)  cmd_codex_hook "$@" ;;
     configure)   cmd_configure "$@" ;;
     uninstall)   cmd_uninstall "$@" ;;

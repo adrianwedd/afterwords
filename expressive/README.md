@@ -457,7 +457,7 @@ The experimental API, sidecar and SSH tunnel run as separate user launchd
 jobs. Fresh-process synthesis and supervised tunnel reconnection are verified;
 reboot/cable-disconnect behavior and live gateway receipt remain unverified.
 
-### Persistent experimental services
+### On-demand experimental services
 
 Prepare launchd definitions without loading them:
 
@@ -469,22 +469,37 @@ plutil -lint var/expressive-voice/service-plists-1/*.plist
 ```
 
 Read the current infrastructure runbook before selecting peer addresses. The
-three `net.afterwords.expressive.{sidecar,api,m5}` user jobs run the isolated
+three `net.afterwords.expressive.{sidecar,api,m5}` user jobs define the isolated
 7861 sidecar, the private 7862 API/gallery, and the reverse SSH forward to M5
-loopback 17862. They do not manage the default 7860 service. Logs go under
-`var/expressive-voice/services/`. Create that log directory, copy the plists to
-`~/Library/LaunchAgents/`, and bootstrap them in the user's GUI domain after
-gracefully retiring any task-owned foreground instances on these ports.
+loopback 17862. They have `RunAtLoad=false` and `KeepAlive=false`; they do not
+manage the default 7860 service. Logs go under `var/expressive-voice/services/`.
+Create that log directory and copy the plists to `~/Library/LaunchAgents/`, then
+use the maintained control surface:
+
+```sh
+afterwords expressive status
+afterwords expressive start
+afterwords expressive release
+afterwords expressive start --with-m5
+afterwords expressive stop
+```
+
+Local start does not imply an M5 consumer. It starts the tunnel only with the
+explicit flag, after local health passes. Failed activation rolls back jobs
+started by that invocation. See
+[`docs/operations/expressive-runtime.md`](../docs/operations/expressive-runtime.md)
+for consumers, resource ownership, cold-start proof and rollback.
 
 The SSH alias must have a pinned `HostKeyAlias`. The tunnel first probes the
 direct alias and falls back to the supplied Tailscale address while preserving
-the same identity/key pin. All forwards bind explicitly to loopback. launchd
-restarts a disconnected tunnel, selecting the available route anew; this is
-reconnection, not seamless migration of an in-flight HTTP request. A diagnostic
+the same identity/key pin. All forwards bind explicitly to loopback. A running
+tunnel job reconnects while it remains explicitly loaded, selecting the
+available route anew; this is not a permanent retry service or seamless
+migration of an in-flight HTTP request. A diagnostic
 `--route tailscale --remote-port 17863` tests the alternate path separately.
 
-Rollback these three jobs with `launchctl bootout gui/$(id -u)/LABEL`, then
-remove only their three launchd plists. Restore only Vixen's speech fields from
+Stop these three jobs with `afterwords expressive stop`. Definition rollback can
+then restore the exact retained plists. Restore only Vixen's speech fields from
 the recorded pre-activation config if retiring its experimental route; preserve
 subsequent unrelated config changes. No `setup.sh`, global routing edit, or
 restart of the default Afterwords service is needed.

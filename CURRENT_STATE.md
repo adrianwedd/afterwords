@@ -27,21 +27,17 @@ Count the public corpus with Git, never the private on-disk directory:
 git ls-files 'voices/*.json' | wc -l
 ```
 
-## Reconciliation candidate (5 December 2026)
+## Accepted source (5 December 2026)
 
-The current source candidate is the local branch
-`reconcile/trustworthy-voice-20261123`. It combines the local acquisition work,
-current remote `main`, nonblocking Hermes playback, deterministic project-voice
-routing, response-group feed semantics, and a bridge manifest bound to the
-installed Studio Hermes source.
-Use `git rev-parse HEAD` for its exact revision; do not substitute branch name
-for commit identity in a review or deployment receipt.
+The reconciliation was accepted in `main` by PR #145. Its exact accepted head
+was `ca62ec38a1487723c0df0b07a0fe6c9d5f927b09`; the merge commit is
+`54fa4fb53f6d913ef1dd7e5c8f3fdc238cb9fa3b`. A local checkout may remain on the
+contained reconciliation branch to preserve unrelated user work; branch name
+is not runtime identity.
 
-The candidate deliberately does not contain private voice recordings, runtime
-receipts, credentials, local preferences or `var/`. Those remain in their
-existing custody. The October findings note was reconciled into `docs/history/`
-as dated evidence. A dirty canonical checkout is therefore not permission to
-clean it.
+Private recordings, runtime receipts, credentials, local preferences and
+`var/` remain in their existing custody. A dirty canonical checkout is not
+permission to clean it.
 
 ## Current Studio state (accepted operationally, 5 December 2026)
 
@@ -69,8 +65,49 @@ clean it.
 - Exactly one fresh QA group was accepted by the configured Telegram CLI path,
   with byte-bound attempt state and logical/per-target success markers. This
   proves local CLI acceptance, not that a human opened or heard the message.
-- M5 is explicitly deferred by the operator because it is on another network.
-  Studio evidence must not be generalized to M5.
+- M5 remains a separate acceptance surface. On 6 December, the direct
+  Thunderbolt address was unavailable and the current Tailscale node was
+  visible but did not complete an SSH banner. The persistent expressive tunnel
+  was converted to explicit on-demand activation so that this access blocker
+  does not create a retry loop or block Studio maintenance. Studio evidence
+  must not be generalized to M5.
+
+## Expressive research lane (maintained on demand, 6 December 2026)
+
+Fish Drama 3 and the private expressive gallery remain supported research
+capabilities. Their sidecar, isolated API and optional M5 tunnel have independent
+nonpersistent launchd definitions. `afterwords expressive start` starts only the
+local services; `--with-m5` is required for the tunnel. Failed local activation
+rolls back only jobs started by that invocation. `release` unloads an idle model
+worker and `stop` returns the lane to zero continuously running jobs.
+
+A cold start from zero expressive jobs verified the exact 14-file Qwen snapshot,
+started both local services, and produced a valid 3.715-second Fish Drama 3 WAV.
+The worker then released and both expressive ports closed. The production server
+remained healthy on its existing PID with 198 voices throughout. This is runtime
+and artifact evidence, not an acoustic judgement.
+
+The actual consumers, measured costs, cold-start contract and rollback steps are
+recorded in
+[`docs/operations/expressive-runtime.md`](docs/operations/expressive-runtime.md).
+Private Hyacinth, Vixen and Elon decisions are recorded without identity
+substitution in
+[`docs/operations/private-voice-assets.md`](docs/operations/private-voice-assets.md).
+
+## Dependency state (6 December 2026)
+
+The default locks now select `filelock` 4.3.3, and the installed production
+environment matches without a service restart. The isolated Drama environment
+uses `filelock` 4.2.1 and `opentelemetry-api` 1.45.2. The installed CPU acoustic
+audit environment uses `filelock` 4.2.1, `setuptools` 84.1.0, Torch 2.13.0 and
+torchaudio 2.11.1; an actual 16 kHz to 8 kHz resample and the audit CLI import
+both pass.
+
+Optional backend manifests incorporate the compatible Dependabot updates and
+the alert-fixed Torch, Hydra, Filelock and OpenTelemetry floors. The SciPy 1.18
+proposal is deliberately not adopted: Afterwords still supports Python 3.11,
+whose main lock resolves SciPy 1.17.1, and the standalone Dependabot PR fails
+CI. That PR is maintenance-incompatible, not ignored work.
 
 The installation and rollback record is in
 [`docs/operations/installed-runtime-plan.md`](docs/operations/installed-runtime-plan.md).
@@ -103,9 +140,12 @@ Afterwords/Hermes components with rollback protection. It does not authorize
 deleting private voice assets, publishing recordings, bulk-sending historical
 feed items, or overwriting unrelated work.
 
-## Next direction
+## Remaining work
 
-See [`docs/afterwords-next-direction.md`](docs/afterwords-next-direction.md) for
-the bounded proposal: retain Qwen as the reliable engine, make identity and
-delivery one thin contract, and qualify Fish only against the failure specimens
-where expressive control is worth its cost.
+- Complete M5 readback under issue #144 when SSH is actually available. Do not
+  poll or restart the tunnel merely to restate the same blocker.
+- Run a new expressive campaign only for a named research question or consumer.
+  The infrastructure is available on demand; campaign completion is not grounds
+  to abandon it or keep it resident.
+- Human listening is required only for an actual promotion, replacement or
+  acoustic-acceptance decision listed in the private asset custody record.

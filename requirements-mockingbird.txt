@@ -14,9 +14,9 @@
 # Override paths with MOCKINGBIRD_REPO_DIR, MOCKINGBIRD_ENCODER_PATH,
 # MOCKINGBIRD_SYNTHESIZER_PATH, MOCKINGBIRD_VOCODER_PATH, and
 # MOCKINGBIRD_ENCODER_DEVICE.
-torch>=2.12.0
+torch>=2.13.0
 librosa>=0.10
-soundfile>=0.12
+soundfile>=0.14.0
 numpy>=1.24
 scipy>=1.10
 matplotlib>=3.7

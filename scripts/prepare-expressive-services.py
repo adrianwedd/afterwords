@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare isolated Studio launchd plists; does not load jobs or stop services."""
+"""Prepare isolated, on-demand Studio launchd plists.
+
+The expressive lane is maintained research infrastructure, not a login-time
+dependency of the production Qwen server.  These definitions are therefore
+loaded and started explicitly through ``afterwords expressive``.  In
+particular, a disconnected M5 must not create a permanent launchd retry loop.
+"""
 import argparse
 from pathlib import Path
 import plistlib
@@ -9,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def service_plists(root, peer, tailscale_ip):
     logs = root / 'var/expressive-voice/services'
-    common = {'RunAtLoad': True, 'KeepAlive': True, 'ThrottleInterval': 10,
+    common = {'RunAtLoad': False, 'KeepAlive': False, 'ThrottleInterval': 10,
               'ProcessType': 'Background', 'WorkingDirectory': str(root)}
     commands = {
         'sidecar': [str(root / '.venv-drama3/bin/python'), '-m', 'expressive.sidecar'],

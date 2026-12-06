@@ -2,7 +2,7 @@ certifi==2026.10.19
 cffi==2.1.1
 charset-normalizer==3.5.2
 cloudpickle==3.1.2
-filelock==4.2.0
+filelock==4.2.1
 fsspec==2026.9.0
 hf-xet==1.7.0
 huggingface-hub==0.36.2
@@ -22,12 +22,12 @@ ruamel-yaml==0.18.17
 ruamel-yaml-clib==0.2.15
 scipy==1.18.1
 sentencepiece==0.2.2
-setuptools==84.0.0
+setuptools==84.1.0
 soundfile==0.14.0
 speechbrain==1.0.3
 sympy==1.14.0
-torch==2.8.0
-torchaudio==2.8.0
+torch==2.13.0
+torchaudio==2.11.1
 tqdm==4.70.1
 typing-extensions==4.16.0
 urllib3==2.8.0

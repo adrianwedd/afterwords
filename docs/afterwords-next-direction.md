@@ -11,8 +11,9 @@ The useful architecture is already visible:
    and requested voice.
 3. One durable delivery contract: queued, claimed, playback-may-have-started,
    terminal. Playback and external delivery remain separate consumers.
-4. An optional expressive engine behind the same contract, admitted only for
-   specimens where it demonstrates a useful difference.
+4. An optional expressive engine behind the same contract, maintained as
+   resumable on-demand infrastructure and activated for named consumers or
+   research questions.
 
 ## Retain
 
@@ -75,7 +76,7 @@ The evidence does not support a simple “Fish is better” or “Qwen is better
   omitted much of the text. Retaining these failures is more useful than adding
   another model.
 
-## Smallest useful qualification set
+## Qualification set for the next named question
 
 Use existing text and references. Do not generate a giant benchmark first.
 
@@ -97,8 +98,9 @@ For every specimen, keep four judgements distinct:
 - **Long-form integrity:** every requested word accounted for, ordered and
   delivered; a valid WAV is not enough.
 
-The next experiment should be the matched Vixen pair plus the retained long-form
-and failure controls on the reviewed source/runtime candidate. If Fish wins the
-human comparison while passing completeness and resource gates, add an explicit
-per-request expressive mode. If it does not, keep it as a research renderer.
-Either result is useful. Adding another backend is not.
+The 2026 campaign is complete; the table is a reusable minimum design, not an
+always-open task. Start another experiment only when a consumer or a specific
+failure specimen asks a new question. The isolated services are started with
+`afterwords expressive start`, released or stopped after the session, and the
+M5 tunnel is a separate opt-in. Adding another backend without a named gap is
+not maintenance.

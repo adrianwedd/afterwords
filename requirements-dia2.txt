@@ -2,11 +2,11 @@
 # Upstream currently recommends uv/CUDA, but this file keeps Afterwords' optional
 # backend install pattern consistent.
 git+https://github.com/nari-labs/dia2.git
-torch>=2.12.0
+torch>=2.13.0
 numpy>=2.1.0,<3.0
 transformers>=5.12.0
 safetensors==0.5.3
 huggingface-hub>=0.24.7
 sphn>=0.2.0
-soundfile>=0.12.1
+soundfile>=0.14.0
 whisper-timestamped>=1.15.9

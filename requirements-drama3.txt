@@ -4,7 +4,7 @@ anyio==4.15.1
 cffi==2.1.1
 click==8.5.0
 fastapi==0.143.2
-filelock==4.2.0
+filelock==4.2.1
 fsspec==2026.9.0
 h11==0.16.0
 hf-xet==1.7.0
@@ -21,7 +21,7 @@ mlx==0.32.4
 mlx-audio @ https://github.com/Blaizzy/mlx-audio/archive/dad2087f790dfe96b07d5aac1405db4b578b411f.tar.gz
 mlx-metal==0.32.4
 numpy==2.5.4
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
 packaging==26.3
 psutil==7.2.2
 pycparser==3.11
