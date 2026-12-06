@@ -382,3 +382,10 @@ def test_canonical_script_does_not_resolve_afterwords():
     # Guard on a file-path reference ("…/.afterwords"), not the word itself:
     # the script legitimately names `tts.providers.afterwords.voice` in comments.
     assert "/.afterwords" not in text
+
+
+def test_retired_private_identities_fail_silent_in_project_mapping():
+    mapping = (REPO / ".afterwords").read_text(encoding="utf-8")
+    assert "natalie-ws25: none" in mapping
+    assert "vixen: none" in mapping
+    assert "natalie-ws25: vixen" not in mapping
