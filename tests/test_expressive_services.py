@@ -57,9 +57,23 @@ def test_services_preserve_default_server_and_isolate_dependencies(tmp_path):
     # A cleared HF cache must cost a Qwen re-download, not a failed start.
     assert 'HF_HUB_OFFLINE' not in api['EnvironmentVariables']
     for config in plists.values():
-        assert config['KeepAlive'] is True
+        assert config['RunAtLoad'] is False
+        assert config['KeepAlive'] is False
         assert config['ThrottleInterval'] == 10
         assert 'setup.sh' not in ' '.join(config['ProgramArguments'])
+
+
+def test_expressive_services_are_independently_addressable(tmp_path):
+    plists = dict(load('prepare-expressive-services').service_plists(tmp_path, 'm5-tb', '100.114.8.87'))
+    assert set(plists) == {
+        'net.afterwords.expressive.api',
+        'net.afterwords.expressive.m5',
+        'net.afterwords.expressive.sidecar',
+    }
+    # Local research does not imply a remote consumer. The M5 tunnel is a
+    # separate job so the control surface can leave it stopped by default.
+    assert all('expressive-m5-tunnel.py' not in ' '.join(config['ProgramArguments'])
+               for label, config in plists.items() if not label.endswith('.m5'))
 
 
 def test_expressive_api_leaves_caller_authentication_off():

@@ -81,6 +81,7 @@ Useful checks:
 afterwords status
 afterwords watchers status codex
 afterwords integrations
+afterwords expressive status  # optional research lane; production is separate
 ls -lt ~/.codex/tts-archive | head
 ```
 
