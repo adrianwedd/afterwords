@@ -386,12 +386,30 @@ cmd_restart() {
     cmd_start
 }
 
+# The feed job is optional. If it is installed, say when it cannot run: launchd does not.
+feed_status() {
+    local label="com.afterwords.tts-feed" info code
+    [ -f "$HOME/Library/LaunchAgents/$label.plist" ] || return 0
+    if ! info=$(launchctl print "gui/$(id -u)/$label" 2>/dev/null); then
+        echo -e "  ${YELLOW}⚑${NC} message feed: installed but not loaded"
+        echo
+        return 0
+    fi
+    code=$(sed -n 's/^[[:space:]]*last exit code = \([0-9]*\).*/\1/p' <<<"$info" | head -1)
+    if [ -n "$code" ] && [ "$code" != "0" ]; then
+        echo -e "  ${RED}●${NC} message feed: failing (last exit $code); see ~/Library/Logs/afterwords-tts-feed.log"
+        echo
+    fi
+}
+
 cmd_status() {
     check_port_owner
     echo
     echo -e "  ${BOLD}afterwords${NC}  ${DIM}— status${NC}"
     rule
     echo
+
+    feed_status
 
     local pid
     pid=$(server_pid)

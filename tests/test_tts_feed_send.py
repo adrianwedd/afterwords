@@ -1067,3 +1067,39 @@ def test_discard_reverses_if_asset_disappears_during_seen_swap(tmp_path, monkeyp
         tfs.discard_current_backlog(set(), receipt, quiescence_seconds=0)
     assert f"claude:{stem}" not in tfs.load_seen()
     assert json.loads(receipt.read_text())["status"] == "aborted_asset_race"
+
+
+def test_hermes_chunks_are_grouped_by_exact_stem_and_ordered(tmp_path, monkeypatch, capsys):
+    """c10 follows c9, and a stem that is a prefix of another keeps its own chunks."""
+    archive = tmp_path / "hermes"
+    archive.mkdir()
+    for name in ("reply-c1", "reply-c2", "reply-c10", "reply-c2-extra-c1"):
+        (archive / f"{name}.mp3").write_bytes(b"x")
+    (archive / "reply.txt").write_text("done")
+    (archive / "reply-c2-extra.txt").write_text("done")
+    seen_paths = []
+    monkeypatch.setattr(tfs, "WATCH_DIRS", [(archive, "hermes")])
+    monkeypatch.setattr(tfs, "resolve_send_to", lambda: {"discord"})
+    monkeypatch.setattr(tfs, "merge_chunks", lambda stem, _dir: tmp_path / f"{stem}.mp3")
+    monkeypatch.setattr(tfs, "_item_has_held_attempt", lambda *a, **k: False)
+    monkeypatch.setattr(
+        tfs, "_deliver",
+        lambda merged, pending, marker, seen, sources, persist=False:
+            seen_paths.append([p.name for p in sources]) or set(),
+    )
+    tfs.process_new_files(set())
+    assert sorted(seen_paths) == sorted([
+        ["reply-c1.mp3", "reply-c2.mp3", "reply-c10.mp3", "reply.txt"],
+        ["reply-c2-extra-c1.mp3", "reply-c2-extra.txt"],
+    ])
+
+
+def test_feed_launcher_runs_with_an_empty_environment(tmp_path):
+    """launchd gives the job almost no environment and a foreign working directory."""
+    launcher = os.path.join(os.path.dirname(__file__), "..", "scripts", "run-tts-feed.sh")
+    result = subprocess.run(
+        ["/usr/bin/env", "-i", f"HOME={tmp_path}", "/bin/bash", launcher, "--help"],
+        cwd="/", capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--dry-run" in result.stdout

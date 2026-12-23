@@ -10,6 +10,11 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 - **Optional long-reply TTS summarization** — `summarize_for_tts.py` (installed as `~/.claude/hooks/summarize-for-tts.py`) can compress long agent replies before speech via `.afterwords` keys such as `cursor_summarize: true` / `cursor_summarize_model: qwen2.5:3b`. Ollama is used when configured (8s timeout); otherwise a fast extractive first+last sentence fallback. Full reply text is still archived.
 - **`AFTERWORDS_BACKENDS` env filter** — comma-separated backend allowlist so launchd can preload only e.g. `qwen3-0.6b` instead of probing every registered backend.
 
+### Fixed (message feed)
+
+- **The feed job no longer depends on Homebrew's Python link** — `scripts/run-tts-feed.sh` picks a working interpreter, the launchd job is kept as a template, and `afterwords status` reports a feed job that cannot run.
+- **A feed pass lists each archive once** instead of once per waiting reply (30 s to under 1 s on a 38,000-file archive), and counts transcripts without audio in one line.
+
 ### Changed
 
 - **TTS chunk size 200→400** — fewer synthesis round-trips and fewer audible seams between chunks.
