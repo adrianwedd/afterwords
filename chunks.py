@@ -22,6 +22,8 @@ import sys
 import warnings
 
 CHUNK_CHARS = 400
+_ABBREVIATION_END = re.compile(r'(?:^|[\s(\[])(?:pp?|vs|cf|e\.g|i\.e|approx|fig|no|sec)\.$', re.I)
+_CONTINUATION = re.compile(r'[a-z0-9(]')
 _ENV_VAR = "CHUNK_CHARS"
 
 
@@ -54,6 +56,16 @@ def chunk_text(text: str, max_chars: int | None = None) -> list[str]:
 
     sentences = re.split(r'(?<=[.!?…])\s+', text)
     sentences = [s.strip().replace('\n', ' ') for s in sentences if s.strip()]
+
+    # "PDF p. 83" / "e.g. this" / "A vs. B" are not sentence ends. Splitting
+    # there started the next request on an orphaned fragment the model dropped.
+    joined: list[str] = []
+    for sentence in sentences:
+        if joined and _ABBREVIATION_END.search(joined[-1]) and _CONTINUATION.match(sentence):
+            joined[-1] = joined[-1] + ' ' + sentence
+        else:
+            joined.append(sentence)
+    sentences = joined
 
     # Word-split overlong sentences.
     parts: list[str] = []
