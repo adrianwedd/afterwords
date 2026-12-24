@@ -11,7 +11,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import wave
+from email import policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -165,15 +169,14 @@ def test_push_uploads_nothing_without_a_yes(cloud, answer):
     assert profile.read_text() == before
 
 
-def test_push_names_every_family_voice_and_asks_once(cloud):
+def test_push_uploads_only_the_named_voice(cloud):
     add_voice(cloud.voices, "picard", family="picard")
     add_voice(cloud.voices, "picard-alt", family="picard", reference_text="Engage.")
     result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
 
-    question = result.stdout.partition("[y/N]")[0]
-    assert "picard-alt" in question
-    assert result.stdout.count("[y/N]") == 1
-    assert [form_fields(c)["consent"][1] for c in calls] == ["true", "true"]
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [form_fields(c)["name"][1] for c in calls] == ["picard"]
+    assert "picard-alt" not in result.stdout
 
 
 def test_push_shows_the_api_error(cloud):
@@ -209,27 +212,6 @@ def test_voices_cloud_lists_cloud_voices(cloud):
                       body=[{"name": "cloudpicard", "backend": "qwen3-0.6b", "voice_id": VOICE_ID}])
 
     assert "cloudpicard" in result.stdout, result.stdout + result.stderr
-
-
-def test_push_sends_the_requested_voice_first_and_skips_identical_copies(cloud):
-    """The free tier holds one voice, so it must go to the one that was asked for."""
-    add_voice(cloud.voices, "picard", family="picard", backend=None)
-    add_voice(cloud.voices, "picard-copy", family="picard", reference_audio="picard-ref.wav")
-    add_voice(cloud.voices, "a-variant", family="picard", reference_text="Engage.")
-    result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
-
-    assert [form_fields(c)["name"][1] for c in calls] == ["picard", "a-variant"]
-    assert "picard-copy" not in result.stdout
-
-
-def test_push_fails_when_any_upload_fails(cloud):
-    add_voice(cloud.voices, "picard", family="picard")
-    add_voice(cloud.voices, "picard-alt", family="picard", reference_text="Engage.")
-    result, _ = cloud("push", "picard", stdin="y\n",
-                      replies=[(201, {"voice_id": VOICE_ID}), (429, {"error": "voice_limit_exceeded"})])
-
-    assert result.returncode == 1
-    assert "Pushed 1, failed 1" in result.stdout
 
 
 @pytest.mark.parametrize("body", ["", "{}", "<html>", '{"voice_id": null}', '{"voice_id": " "}'])
@@ -320,37 +302,90 @@ def test_listed_cloud_id_works_with_pull(cloud):
     assert VOICE_ID in result.stdout
 
 
-@pytest.mark.parametrize("escape", ["path", "symlink", "family-member"])
+@pytest.mark.parametrize("escape", ["path", "symlink", "missing"])
 def test_push_refuses_a_recording_outside_the_voices_folder(cloud, escape):
     """The API sees the bytes before it can reject them, so this must stop first."""
     secret = cloud.voices.parent / "secret.wav"
     secret.write_text(CLOUD_WAV, encoding="latin-1")
-    name = "picard"
     if escape == "symlink":
         (cloud.voices / "link.wav").symlink_to(secret)
         add_voice(cloud.voices, "picard", reference_audio="link.wav")
     elif escape == "path":
         add_voice(cloud.voices, "picard", reference_audio="../secret.wav")
     else:
-        name = "picard-alt"
-        add_voice(cloud.voices, "picard", family="picard")
-        add_voice(cloud.voices, name, family="picard", reference_audio="../secret.wav")
+        add_voice(cloud.voices, "picard", reference_audio="gone.wav")
     result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
 
     assert result.returncode == 1
     assert calls == []
     assert "[y/N]" not in result.stdout
-    assert f"{name} has no recording inside voices/" in result.stdout
+    assert "picard has no recording inside voices/" in result.stdout
 
 
 def test_push_prompt_names_the_recording(cloud):
     add_voice(cloud.voices, "picard")
     (cloud.voices / "other.wav").write_bytes(b"RIFFfake")
     add_voice(cloud.voices, "captain", reference_audio="other.wav")
-    result, calls = cloud("push", "captain", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+    result, _ = cloud("push", "captain", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
 
     assert "other.wav" in result.stdout.partition("[y/N]")[0]
-    assert form_fields(calls[0])["ref_audio"][1].partition(";")[0].endswith("/voices/other.wav")
+
+
+@pytest.mark.parametrize("name", ["picard", "a,b", "o'brien", "semi;colon", 'quo"te', "back\\slash", "two words"])
+def test_push_with_real_curl_sends_the_approved_recording(tmp_path, name):
+    """A fake curl cannot show how the real one parses a filename, so this uses it."""
+    received = []
+
+    class Api(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append((self.headers, self.rfile.read(int(self.headers["Content-Length"]))))
+            reply = json.dumps({"voice_id": VOICE_ID}).encode()
+            self.send_response(201)
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            pass
+
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    text = 'Line one; "quoted".\nLine two, caf\u00e9.'
+    profile = add_voice(voices, name, reference_text=text, family="crew", lang="fr")
+    recording = CLOUD_WAV.encode("latin-1")
+    (voices / f"{name}-ref.wav").write_bytes(recording)
+    for decoy in ("a", "semi"):
+        (voices / decoy).write_bytes(b"NOT APPROVED")
+
+    server = HTTPServer(("127.0.0.1", 0), Api)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        env = os.environ | {
+            "HOME": str(tmp_path), "AFTERWORDS_REPO_DIR": str(tmp_path),
+            "AFTERWORDS_NO_LAUNCHCTL": "1", "AFTERWORDS_API_KEY": "test-key",
+            "AFTERWORDS_CLOUD_URL": f"http://127.0.0.1:{server.server_port}", "NO_PROXY": "*",
+        }
+        result = subprocess.run(["bash", str(AFTERWORDS), "push", name], input="y\n",
+                                capture_output=True, text=True, env=env, timeout=60)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(received) == 1
+    headers, body = received[0]
+    message = BytesParser(policy=policy.HTTP).parsebytes(
+        b"Content-Type: " + headers["Content-Type"].encode() + b"\r\n\r\n" + body)
+    parts = {p.get_param("name", header="content-disposition"): p for p in message.iter_parts()}
+    audio = parts.pop("ref_audio")
+    assert audio.get_payload(decode=True) == recording
+    assert audio.get_content_type() == "audio/wav"
+    assert audio.get_filename()  # without one the API sees text, not a file
+    assert {k: p.get_payload(decode=True).decode() for k, p in parts.items()} == {
+        "consent": "true", "name": name, "backend": "qwen3-0.6b",
+        "ref_text": text, "family": "crew", "lang": "fr",
+    }
+    assert json.loads(profile.read_text())["cloud_voice_id"] == VOICE_ID
 
 
 def test_pull_leaves_a_recording_other_voices_use(cloud):
