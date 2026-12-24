@@ -19,6 +19,8 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 
 ### Fixed
 
+- **`afterwords push` could never succeed** (#151) — it did not send the consent the cloud API requires. It now lists the voices to be uploaded, asks you to confirm you have permission to use them, and uploads nothing without a yes. Transcripts containing a semicolon are no longer cut off at it.
+- **Cloud commands lost every API reply on macOS** (#151) — `push`, `pull` and `voices --cloud` used `head -n -1`, which macOS rejects, so errors showed blank and `pull` could not read the voice.
 - **Queue coalesce destroyed pending turns** — an earlier revision of this branch spoke only the newest queued turn and deleted every other one, discarding both the audio and the archive record of every reply but the last (`rm -f` ran before synthesis or archiving). With the shared queue used by Claude/Cursor/Gemini/AGy, a burst from two agents lost all but one turn permanently. Restored: prune to `MAX_QUEUE` newest, then drain oldest-first. Measured 30 queued turns: was 1 spoken / 1 archived, now 25 spoken / 25 archived.
 - **Queue ordering was not a total order** — item filenames were `$(date +%s)-${RANDOM}.json`, one-second granularity, so two agents finishing in the same second had no defined "newest" and the coalesce could keep the *older* turn and delete the newer one. Filenames now carry a nanosecond timestamp.
 - **Codex worker dropped a turn on play-lock contention** — it logged and `continue`d with the item already deleted, while the sibling Claude worker added a capped re-queue in the same release. Ported the `attempts`-capped re-queue.

@@ -598,7 +598,7 @@ for v in data.get('voices', []):
                 -H "Authorization: Bearer $CLOUD_API_KEY" \
                 "$CLOUD_URL/v1/voices" 2>/dev/null)
             http_code=$(printf '%s' "$full_response" | tail -1)
-            cloud_body=$(printf '%s' "$full_response" | head -n -1)
+            cloud_body=$(printf '%s' "$full_response" | sed '$d')
             if [ "$http_code" = "200" ]; then
                 printf '%s' "$cloud_body" | python3 -c "
 import sys, json
@@ -1243,6 +1243,20 @@ print('\n'.join(results))
 " 2>/dev/null)
     [ -z "$profiles_list" ] && fail "No profiles found for voice: ${name}"
 
+    # The API refuses uploads without consent and records when it was given, so
+    # it must come from the user: no default yes, and no stdin means no.
+    info "This uploads the reference recording and transcript to ${CLOUD_URL}:"
+    local listed
+    while IFS= read -r listed; do
+        echo "      $(basename "$listed" .json)"
+    done <<< "$profiles_list"
+    echo
+    echo -en "  ${BOLD}Do you have permission to use and upload the voice in each recording? [y/N]${NC} "
+    local consent=""
+    read -r consent
+    echo
+    [[ "$consent" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || fail "Cancelled: permission not confirmed. Nothing was uploaded."
+
     local pushed=0 failed=0
 
     while IFS= read -r pfile; do
@@ -1261,9 +1275,11 @@ print('\n'.join(results))
             failed=$((failed + 1)); continue
         fi
 
-        local form_args=(-F "name=$pname" -F "ref_audio=@${wav_path};type=audio/wav" -F "backend=$pbackend")
-        [ -n "$pref_text" ] && form_args+=(-F "ref_text=$pref_text")
-        [ -n "$pfamily"   ] && form_args+=(-F "family=$pfamily")
+        # --form-string for text: -F cuts a value at ';' and treats a leading '@' as a file.
+        local form_args=(-F "ref_audio=@${wav_path};type=audio/wav" --form-string "consent=true"
+                         --form-string "name=$pname" --form-string "backend=$pbackend")
+        [ -n "$pref_text" ] && form_args+=(--form-string "ref_text=$pref_text")
+        [ -n "$pfamily"   ] && form_args+=(--form-string "family=$pfamily")
 
         local full_response http_code http_body
         full_response=$(curl -s -w "\n%{http_code}" --max-time 60 \
@@ -1271,7 +1287,7 @@ print('\n'.join(results))
             -H "Authorization: Bearer $CLOUD_API_KEY" \
             "${form_args[@]}" 2>/dev/null)
         http_code=$(printf '%s' "$full_response" | tail -1)
-        http_body=$(printf '%s' "$full_response" | head -n -1)
+        http_body=$(printf '%s' "$full_response" | sed '$d')
 
         if [ "$http_code" = "201" ]; then
             local voice_id
@@ -1321,7 +1337,7 @@ cmd_pull() {
         -H "Authorization: Bearer $CLOUD_API_KEY" \
         "${CLOUD_URL}/v1/voices/${voice_id}" 2>/dev/null)
     http_code=$(printf '%s' "$full_response" | tail -1)
-    meta_body=$(printf '%s' "$full_response" | head -n -1)
+    meta_body=$(printf '%s' "$full_response" | sed '$d')
 
     if [ "$http_code" != "200" ]; then
         local err

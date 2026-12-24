@@ -61,6 +61,7 @@ afterwords setup-cloud     Configure API key and cloud URL
 afterwords push <name>     Push a voice (+ family variants) to the cloud
 afterwords pull <id>       Pull a cloud voice to local voices/
 ```
+`push` asks the user to confirm they have permission to use and upload the voice. Agents must not answer for them. Without a yes, nothing is uploaded.
 
 ### Update
 ```
