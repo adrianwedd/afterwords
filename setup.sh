@@ -636,7 +636,9 @@ print('ATTEMPTS=' + shlex.quote(str(d.get('attempts', 0))))
     if [ -n "$AW_FILE" ]; then
         if grep -q ':' "$AW_FILE" 2>/dev/null; then
             # Mapping mode. Split on the final colon so keys may contain colons.
-            VOICE=$(awk -v agent="$AGENT" '
+            # A main Claude conversation carries no agent_type: it looks up the
+            # `claude` key, then falls back to `default` like every other agent.
+            VOICE=$(awk -v agent="${AGENT:-claude}" '
                 function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
                 /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
                 {
