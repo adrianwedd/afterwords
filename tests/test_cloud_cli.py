@@ -68,6 +68,7 @@ def make_wav(frames: int = 800) -> str:
 
 
 CLOUD_WAV = make_wav()
+LOCAL_WAV = make_wav(400).encode("latin-1")  # differs from CLOUD_WAV, so a swap shows
 
 BSD_HEAD = """\
 #!/bin/bash
@@ -129,7 +130,7 @@ def cloud(tmp_path):
 
 
 def add_voice(voices: Path, name: str, **extra) -> Path:
-    (voices / f"{name}-ref.wav").write_bytes(b"RIFFfake")
+    (voices / f"{name}-ref.wav").write_bytes(LOCAL_WAV)
     profile = voices / f"{name}.json"
     profile.write_text(json.dumps({
         "name": name, "reference_audio": f"{name}-ref.wav",
@@ -322,9 +323,39 @@ def test_push_refuses_a_recording_outside_the_voices_folder(cloud, escape):
     assert "picard has no recording inside voices/" in result.stdout
 
 
+@pytest.mark.parametrize("how", ["path-argument", "symlinked-profile"])
+def test_push_refuses_a_profile_outside_the_voices_folder(cloud, how):
+    """The folder is fixed; it must not follow the profile to wherever it lives."""
+    outside = cloud.voices.parent / "outside"
+    outside.mkdir()
+    profile = add_voice(outside, "private")
+    before = profile.read_text()
+    name = "../outside/private"
+    if how == "symlinked-profile":
+        name = "private"
+        (cloud.voices / "private-ref.wav").write_bytes(LOCAL_WAV)
+        (cloud.voices / "private.json").symlink_to(profile)
+    result, calls = cloud("push", name, status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert result.returncode == 1
+    assert calls == []
+    assert "[y/N]" not in result.stdout
+    assert profile.read_text() == before
+
+
+def test_push_refuses_a_file_that_is_not_a_recording(cloud):
+    add_voice(cloud.voices, "picard", reference_audio="notes.txt")
+    (cloud.voices / "notes.txt").write_text("private notes")
+    result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert result.returncode == 1
+    assert calls == []
+    assert "[y/N]" not in result.stdout
+
+
 def test_push_prompt_names_the_recording(cloud):
     add_voice(cloud.voices, "picard")
-    (cloud.voices / "other.wav").write_bytes(b"RIFFfake")
+    (cloud.voices / "other.wav").write_bytes(LOCAL_WAV)
     add_voice(cloud.voices, "captain", reference_audio="other.wav")
     result, _ = cloud("push", "captain", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
 

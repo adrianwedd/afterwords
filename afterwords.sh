@@ -1217,30 +1217,33 @@ cmd_push() {
     echo
 
     # Read the profile once, as NUL-separated fields. The first is "ok" or the reason to
-    # stop. A recording outside voices/ is refused here, because the API can only reject
+    # stop. Anything outside voices/ is refused here, because the API can only reject
     # a file after receiving it.
-    local state="" wav_path="" pname="" pbackend="" pref_text="" pfamily="" plang=""
+    local state="" wav_path="" pbackend="" pref_text="" pfamily="" plang=""
     {
         IFS= read -r -d '' state
         IFS= read -r -d '' wav_path
-        IFS= read -r -d '' pname
         IFS= read -r -d '' pbackend
         IFS= read -r -d '' pref_text
         IFS= read -r -d '' pfamily
         IFS= read -r -d '' plang
-    } < <(PROFILE="$profile" VOICE_NAME="$name" python3 -c "
+    } < <(VOICES_DIR="$REPO_DIR/voices" PROFILE="$profile" VOICE_NAME="$name" python3 -c "
 import json, os, sys
 profile, name = os.environ['PROFILE'], os.environ['VOICE_NAME']
 p = json.load(open(profile, encoding='utf-8'))
-voices = os.path.realpath(os.path.dirname(profile))
+voices = os.path.realpath(os.environ['VOICES_DIR'])
 wav = os.path.realpath(os.path.join(voices, p.get('reference_audio') or ''))
+if os.path.dirname(os.path.realpath(profile)) != voices:
+    sys.stdout.write(name + ' is not a profile inside voices/. Nothing was uploaded.' + chr(0))
+    sys.exit()
 inside = wav.startswith(voices + os.sep) and os.path.isfile(wav)
 fields = ['ok' if inside else name + ' has no recording inside voices/. Nothing was uploaded.',
-          wav, p.get('name') or name, p.get('backend') or 'qwen3-0.6b',
+          wav, p.get('backend') or 'qwen3-0.6b',
           p.get('reference_text') or '', p.get('family') or '', p.get('lang') or '']
 sys.stdout.buffer.write(b''.join(str(f).replace(chr(0), '').encode() + bytes(1) for f in fields))
 " 2>/dev/null)
     [ "$state" = "ok" ] || fail "${state:-Could not read voices/${name}.json}"
+    wav_complete "$wav_path" || fail "$(basename "$wav_path") is not a complete WAV recording. Nothing was uploaded."
 
     # The API refuses uploads without consent and records when it was given, so
     # it must come from the user: no default yes, and no stdin means no.
@@ -1256,7 +1259,7 @@ sys.stdout.buffer.write(b''.join(str(f).replace(chr(0), '').encode() + bytes(1) 
     # curl parses -F values: ',' and ';' in a path would send other files, and ';' cuts
     # text short. So the recording goes in on stdin and text goes in --form-string.
     local form_args=(-F "ref_audio=@-;type=audio/wav;filename=ref.wav" --form-string "consent=true"
-                     --form-string "name=$pname" --form-string "backend=$pbackend")
+                     --form-string "name=$name" --form-string "backend=$pbackend")
     [ -n "$pref_text" ] && form_args+=(--form-string "ref_text=$pref_text")
     [ -n "$pfamily"   ] && form_args+=(--form-string "family=$pfamily")
     [ -n "$plang"     ] && form_args+=(--form-string "lang=$plang")
