@@ -311,3 +311,42 @@ def test_task_local_hermes_profiles_keep_config_state_and_archive_scope_separate
         ("ffai-bill-potts", first / "state.db", "bill-potts", first),
         ("ffai-seven-of-nine", second / "state.db", "seven-of-nine", second),
     ]
+
+
+def test_reply_is_not_held_until_speech_finishes(monkeypatch):
+    """Hermes delivers the text only after this handler returns."""
+    mod = _load_handler()
+
+    class Reply:
+        status = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_):
+            return False
+
+    class Session(Reply):
+        def get(self, *_args, **_kwargs):
+            return Reply()
+
+    monkeypatch.setattr(mod, "aiohttp", types.SimpleNamespace(
+        ClientSession=Session, ClientTimeout=lambda **_: None))
+    monkeypatch.setattr(mod, "resolve_voice", lambda _context: {
+        "silent": False, "voice": "worf", "profile": "default", "reason": ""})
+    spoken = []
+
+    async def scenario():
+        finish = asyncio.Event()
+
+        async def speak(chunks, voice):
+            await finish.wait()
+            spoken.append((chunks, voice))
+
+        monkeypatch.setattr(mod, "_speak_chunked", speak)
+        await asyncio.wait_for(
+            mod.handle("agent:end", {"response": "Hello there.", "platform": "local"}), 2)
+        assert spoken == [], "returned only after speaking"
+        finish.set()
+        await asyncio.gather(*mod._SPEAK_TASKS)
+
+    asyncio.run(scenario())
+    assert spoken == [(["Hello there."], "worf")]

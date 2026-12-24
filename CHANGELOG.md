@@ -24,6 +24,7 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 
 ### Fixed
 
+- **Hermes replies no longer wait for speech** — the text used to appear only after the audio had finished, and speech longer than Hermes's hook timeout was cut off. Speech now runs in the background and still takes turns with other agents.
 - **`afterwords push` could never succeed** (#151) — it did not send the consent the cloud API requires. It now names the recording, asks you to confirm you have permission to use the voice, and uploads nothing without a yes. It uploads only the voice you name, no longer its family variants, and refuses anything outside `voices/` or not a complete WAV. Punctuation in a filename can no longer make it fail or send a different file, transcripts containing a semicolon are no longer cut off at it, and a voice's language is now sent.
 - **`afterwords pull` could destroy a local voice** (#151) — a failed download deleted the existing recording. It now never replaces a local voice: if you already have one with that name, it stops and changes nothing. A new voice is saved only once a complete WAV arrives. Unsafe names from the server are refused, and it no longer reports a voice as ready when the server refused to reload or the voice has no transcript.
 - **`afterwords voices --cloud` shows full voice IDs** (#151) — they were shortened, so `pull` could not use them.

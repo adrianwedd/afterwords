@@ -118,6 +118,7 @@ def _run_shell_hook(tmp_path: Path, response: str, platform: str = "cli"):
     # hook take its gateway early-exit and silently skip every assertion.
     env.pop("_HERMES_GATEWAY", None)
     env["HERMES_SESSION_PLATFORM"] = platform
+    env["AFTERWORDS_HOOK_FOREGROUND"] = "1"  # assert on synth calls after exit
 
     # Keep walk-up helper discovery under test, but give the stubbed hook its
     # own playback resources instead of waiting on or cleaning the user's lock.

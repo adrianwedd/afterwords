@@ -54,7 +54,7 @@ acquire_play_lock() {
         fi
     done
     PLAY_ID=$(play_lock_id)
-    PLAY_TOKEN="$$ $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
+    PLAY_TOKEN="${PLAY_OWNER:-$$} $$:$RANDOM:$(date +%s%N 2>/dev/null || date +%s)"
     if ! printf '%s\n' "$PLAY_TOKEN" > "$PLAY_PID"; then
         [ "$(play_lock_id)" = "$PLAY_ID" ] && rmdir "$PLAY_LOCK" 2>/dev/null || true
         PLAY_TOKEN=""; PLAY_ID=""
@@ -351,6 +351,16 @@ if [ -n "$VOICE" ]; then
 fi
 
 # ── CLI: Chunked pipeline: synth N+1 while playing N ────────────────────
+# Hermes awaits shell hooks (proc.communicate on piped stdout/stderr, killed at
+# the hook timeout), so running playback in the foreground held the turn —
+# and its rendered output — until the audio finished, and truncated anything
+# longer than the timeout. Everything above is fast; the pipeline below runs
+# detached with stdio off Hermes' pipes so the hook returns immediately.
+# AFTERWORDS_HOOK_FOREGROUND=1 keeps the old synchronous behaviour (tests, debugging).
+speak_pipeline() {
+# $$ is still the hook script here, which exits while this plays. A lock with a dead
+# owner looks stale and gets taken, so record this subshell. (macOS bash has no BASHPID.)
+PLAY_OWNER=$(exec sh -c 'echo "$PPID"')
 acquire_play_lock || exit 0
 CHUNK_DIR=$(mktemp -d "/tmp/hermes-tts-chunks-XXXXXX")
 trap 'rm -rf "$CHUNK_DIR"; release_play_lock' EXIT
@@ -432,6 +442,17 @@ if [ -n "$PREV_WAV" ] && [ -f "$PREV_WAV" ]; then
     fi
     rm -f "$PREV_WAV"
 fi
+}
+
+if [ "${AFTERWORDS_HOOK_FOREGROUND:-}" = "1" ]; then
+    ( speak_pipeline )
+    exit $?
+fi
+# Ignore HUP so closing the terminal mid-sentence doesn't orphan the play lock
+# half-released; the pipeline's own EXIT trap still cleans up.
+( trap '' HUP; speak_pipeline ) </dev/null >/dev/null 2>>"$HOOK_LOG" &
+disown 2>/dev/null || true
+exit 0
 
 # ── Outbound/CLI external delivery is owned by the feed watcher ─────────────
 # Local sessions (no originating chat) do NOT send inline from this hook.

@@ -500,10 +500,27 @@ async def handle(event_type: str, context: dict) -> None:
         return
 
     log.info("Speaking: voice=%s, chunks=%d, total_chars=%d", voice, len(chunks), len(clean_text))
-    # Hermes awaits hook handlers.  Keep synthesis/playback owned by that
-    # lifecycle so cancellation reaches the player and no detached task can
-    # publish a completion sidecar after the turn has been cancelled.
-    await _speak_chunked(chunks, voice)
+    # Hermes awaits agent:end handlers BEFORE it delivers the reply
+    # (gateway/run_turn.py: _hmwa_post_turn_hooks, then _deliver_turn_response…),
+    # so awaiting playback here withholds the text until the audio — and any
+    # wait on the shared play lock — has finished.  Speak in a background task
+    # and return at once; the module-level set keeps a strong reference so the
+    # loop cannot garbage-collect the task mid-sentence.
+    task = asyncio.create_task(_speak_chunked(chunks, voice))
+    _SPEAK_TASKS.add(task)
+    task.add_done_callback(_speak_task_done)
+
+
+_SPEAK_TASKS: set = set()
+
+
+def _speak_task_done(task) -> None:
+    _SPEAK_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.warning("Background speech failed: %r", exc)
 
 
 def _read_pid(pid_file: Path) -> int | None:
