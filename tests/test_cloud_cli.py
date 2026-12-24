@@ -200,12 +200,13 @@ def test_push_sends_the_transcript_literally(cloud):
 
 def test_pull_writes_profile_from_metadata(cloud):
     result, _ = cloud("pull", VOICE_ID, status=200,
-                      body={"name": "picard", "ref_text": "Make it so.", "backend": "qwen3-0.6b"})
+                      body={"name": "picard", "ref_text": "Make it so.", "backend": "qwen3-0.6b", "lang": "fr"})
 
     assert result.returncode == 0, result.stdout + result.stderr
     profile = json.loads((cloud.voices / "picard.json").read_text())
     assert profile["reference_text"] == "Make it so."
     assert profile["cloud_voice_id"] == VOICE_ID
+    assert profile["lang"] == "fr"
     assert profile["reference_audio"] == "picard-ref.wav"
     assert (cloud.voices / "picard-ref.wav").read_bytes() == CLOUD_WAV.encode("latin-1")
     assert sorted(snapshot(cloud.voices)) == ["picard-ref.wav", "picard.json"]
