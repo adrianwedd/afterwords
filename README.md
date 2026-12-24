@@ -338,7 +338,7 @@ The skill handles voice selection, server health checks, synthesis, and playback
 │  └────────────┬─────────────┘                                    │
 │               │  shared play lock (/tmp/afterwords-play.lock)    │
 │  ┌────────────┼──────────────────────────────────────────────┐   │
-│  │            │   Six CLI integrations (all coordinated)     │   │
+│  │            │   Seven CLI integrations (all coordinated)   │   │
 │  │  ┌─────────┴──────────┐   ┌────────────────────────────┐  │   │
 │  │  │  Claude Code       │   │  Codex CLI                 │  │   │
 │  │  │  Stop hook →       │   │  JSONL watcher →           │  │   │
@@ -360,8 +360,8 @@ The skill handles voice selection, server health checks, synthesis, and playback
 ```
 
 **`/voice`** handles input: you speak, Claude hears text.
-**This project** handles output: any of the six CLIs responds, you hear speech.
-All six integrations share the play lock — simultaneous audio is coordinated to prevent overlap.
+**This project** handles output: any of the seven CLIs responds, you hear speech.
+All seven integrations share the play lock — simultaneous audio is coordinated to prevent overlap.
 
 ## How It Works
 
@@ -448,7 +448,7 @@ afterwords restart                        # apply
 
 ### The Hook
 
-Claude Code's [Stop hook](https://docs.anthropic.com/en/docs/claude-code/hooks) fires after every response. The hook extracts the response text, strips markdown, and atomically writes a JSON item to the shared queue directory (`/tmp/claude-tts-queue/`). A background worker with `mkdir`-based locking (macOS has no `flock`) claims items one at a time and prevents overlapping audio via a shared play lock (`/tmp/afterwords-play.lock`) coordinated across all six CLI integrations.
+Claude Code's [Stop hook](https://docs.anthropic.com/en/docs/claude-code/hooks) fires after every response. The hook extracts the response text, strips markdown, and atomically writes a JSON item to the shared queue directory (`/tmp/claude-tts-queue/`). A background worker with `mkdir`-based locking (macOS has no `flock`) claims items one at a time and prevents overlapping audio via a shared play lock (`/tmp/afterwords-play.lock`) coordinated across all seven CLI integrations.
 
 ### The Queue
 
