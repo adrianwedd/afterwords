@@ -6,10 +6,12 @@ too, with one that rejects negative line counts as macOS does, so a GNU-only
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
+import wave
 from pathlib import Path
 
 import pytest
@@ -38,7 +40,7 @@ else:
     if url.endswith("/audio"):
         status, content, code = plan["audio"]
         with open(args[args.index("-o") + 1], "wb") as f:
-            f.write(content.encode())
+            f.write(content.encode("latin-1"))
         sys.stdout.write(str(status))
         sys.exit(code)
     status, body = plan["replies"][min(done, len(plan["replies"]) - 1)]
@@ -49,6 +51,19 @@ if "-w" in args:
     fmt = args[args.index("-w") + 1]
     sys.stdout.write(fmt.replace("\\\\n", "\\n").replace("%{http_code}", str(status)))
 """
+
+def make_wav(frames: int = 800) -> str:
+    """A real mono WAV, as latin-1 text so it can travel through JSON."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x01\x02" * frames)
+    return out.getvalue().decode("latin-1")
+
+
+CLOUD_WAV = make_wav()
 
 BSD_HEAD = """\
 #!/bin/bash
@@ -86,7 +101,7 @@ def cloud(tmp_path):
     log = tmp_path / "curl.log"
 
     def run(*args, status=200, body="", replies=None, stdin="",
-            audio=(200, "RIFFcloud", 0), reload=None):
+            audio=(200, CLOUD_WAV, 0), reload=None):
         inherited = {k: v for k, v in os.environ.items()
                      if k not in ("AFTERWORDS_API_KEY", "AFTERWORDS_CLOUD_URL")}
         env = inherited | {
@@ -217,7 +232,7 @@ def test_push_fails_when_any_upload_fails(cloud):
     assert "Pushed 1, failed 1" in result.stdout
 
 
-@pytest.mark.parametrize("body", ["", "{}", "<html>"])
+@pytest.mark.parametrize("body", ["", "{}", "<html>", '{"voice_id": null}', '{"voice_id": " "}'])
 def test_push_keeps_the_old_id_when_the_reply_has_none(cloud, body):
     profile = add_voice(cloud.voices, "picard", cloud_voice_id="old-id")
     result, _ = cloud("push", "picard", status=201, body=body, stdin="y\n")
@@ -250,8 +265,9 @@ def snapshot(voices: Path) -> dict[str, bytes]:
 
 
 @pytest.mark.parametrize("audio", [
-    (500, "", 0), (200, "RIFFpart", 18), (200, "<html>", 0),
-], ids=["http-error", "cut-off", "not-a-wav"])
+    (500, "", 0), (200, CLOUD_WAV, 18), (200, "<html>", 0),
+    (200, "RIFFcloud", 0), (200, CLOUD_WAV[:-200], 0), (200, make_wav(0), 0),
+], ids=["http-error", "cut-off", "not-a-wav", "riff-only", "truncated-audio", "no-audio"])
 def test_failed_pull_leaves_existing_voice_untouched(cloud, audio):
     add_voice(cloud.voices, "picard")
     before = snapshot(cloud.voices)
@@ -271,7 +287,7 @@ def test_pull_replaces_an_existing_voice_only_after_a_yes(cloud, answer):
 
     result, _ = cloud("pull", VOICE_ID, body=META, stdin="y\n")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (cloud.voices / "picard-ref.wav").read_bytes() == b"RIFFcloud"
+    assert (cloud.voices / "picard-ref.wav").read_bytes() == CLOUD_WAV.encode("latin-1")
     assert sorted(snapshot(cloud.voices)) == ["picard-ref.wav", "picard.json"]
 
 
@@ -302,3 +318,61 @@ def test_listed_cloud_id_works_with_pull(cloud):
     result, _ = cloud("voices", "--cloud",
                       body=[{"name": "picard", "backend": "qwen3-0.6b", "voice_id": VOICE_ID}])
     assert VOICE_ID in result.stdout
+
+
+@pytest.mark.parametrize("escape", ["path", "symlink", "family-member"])
+def test_push_refuses_a_recording_outside_the_voices_folder(cloud, escape):
+    """The API sees the bytes before it can reject them, so this must stop first."""
+    secret = cloud.voices.parent / "secret.wav"
+    secret.write_text(CLOUD_WAV, encoding="latin-1")
+    name = "picard"
+    if escape == "symlink":
+        (cloud.voices / "link.wav").symlink_to(secret)
+        add_voice(cloud.voices, "picard", reference_audio="link.wav")
+    elif escape == "path":
+        add_voice(cloud.voices, "picard", reference_audio="../secret.wav")
+    else:
+        name = "picard-alt"
+        add_voice(cloud.voices, "picard", family="picard")
+        add_voice(cloud.voices, name, family="picard", reference_audio="../secret.wav")
+    result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert result.returncode == 1
+    assert calls == []
+    assert "[y/N]" not in result.stdout
+    assert f"{name} has no recording inside voices/" in result.stdout
+
+
+def test_push_prompt_names_the_recording(cloud):
+    add_voice(cloud.voices, "picard")
+    (cloud.voices / "other.wav").write_bytes(b"RIFFfake")
+    add_voice(cloud.voices, "captain", reference_audio="other.wav")
+    result, calls = cloud("push", "captain", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert "other.wav" in result.stdout.partition("[y/N]")[0]
+    assert form_fields(calls[0])["ref_audio"][1].partition(";")[0].endswith("/voices/other.wav")
+
+
+def test_pull_leaves_a_recording_other_voices_use(cloud):
+    """picard and picard-qwen3-06b ship sharing picard-ref.wav."""
+    add_voice(cloud.voices, "picard")
+    add_voice(cloud.voices, "picard-qwen3-06b", reference_audio="picard-ref.wav")
+    before = snapshot(cloud.voices)
+    result, _ = cloud("pull", VOICE_ID, body=META, stdin="y\n")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    after = snapshot(cloud.voices)
+    for kept in ("picard-ref.wav", "picard-qwen3-06b.json"):
+        assert after[kept] == before[kept]
+    recording = json.loads(after["picard.json"])["reference_audio"]
+    assert recording != "picard-ref.wav"
+    assert after[recording] == CLOUD_WAV.encode("latin-1")
+
+
+def test_pull_does_not_say_ready_without_a_transcript(cloud):
+    """The server skips such a voice, but still lists an older one with its name."""
+    result, _ = cloud("pull", VOICE_ID, body=META | {"ref_text": None},
+                      reload=(200, {"status": "ok", "reloaded": ["picard"]}))
+
+    assert "is ready" not in result.stdout
+    assert "transcript" in result.stdout
