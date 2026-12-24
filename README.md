@@ -271,6 +271,8 @@ k9: k9
 Explore: spock
 ```
 
+Each integration looks up its own key first: `claude` (a main Claude Code conversation), `codex`, `opencode`, `agy`, `gemini`, `cursor`, `hermes`.
+
 When Claude Code spawns a subagent, the hook reads its `agent_type` and looks up the voice from the mapping. If no match is found, it falls back to `default:`, then to the server's default voice. Built-in subagent types (Explore, Plan, general-purpose) are silently skipped.
 
 The hook reads this before each synthesis. No server restart needed.
