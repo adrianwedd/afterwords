@@ -84,7 +84,7 @@ The server (server.py) and voice cloning (clone-voice.sh) are fully independent 
 
 4. **AGy (Antigravity CLI) hook** — `setup.sh --integrations` merges the managed runtime hook into `~/.gemini/config/hooks.json` under `"afterwords-tts"`, preserving unrelated hooks. It derives stable identity from the final transcript record and archives through the shared queue under `~/.claude/tts-archive/`.
 
-5. **Gemini CLI hook** (`~/.claude/hooks/gemini-tts-hook.sh`, optional) — Gemini's `AfterAgent` payload uses `.prompt_response` rather than `.last_assistant_message`; this adapter normalises it and re-emits in Claude queue format so `tts-worker.sh` drains both sources without modification. Wire-up: manually merge the snippet printed by `setup.sh --integrations` into `~/.gemini/settings.json`; setup installs the adapter but does not modify Gemini settings. Uses `gemini` as the agent key.
+5. **Gemini CLI hook** (`~/.claude/hooks/gemini-tts-hook.sh`, optional) — Gemini's `AfterAgent` payload uses `.prompt_response` rather than `.last_assistant_message`; this adapter normalises it and writes to the legacy queue `/tmp/claude-tts-queue/`, drained by `~/.claude/hooks/tts-worker.sh`. Only Gemini CLI and Cursor use that queue and worker; Claude Code uses the managed runtime (item 2). Wire-up: manually merge the snippet printed by `setup.sh --integrations` into `~/.gemini/settings.json`; setup installs the adapter but does not modify Gemini settings. Uses `gemini` as the agent key.
 
 6. **OpenCode v2 watcher** — setup installs its login watcher when OpenCode is detected. It waits for completed assistant rows and uses the stable OpenCode message ID as the durable queue key; archives go under `~/.opencode/tts-archive/`.
 
@@ -92,7 +92,7 @@ The server (server.py) and voice cloning (clone-voice.sh) are fully independent 
    ```json
    {"version":1,"hooks":{"afterAgentResponse":[{"command":"bash ~/.claude/hooks/cursor-tts-hook.sh","type":"command","timeout":10,"failClosed":false}]}}
    ```
-   Uses `cursor` as the agent key. `bash setup.sh --integrations` installs it when Cursor is detected.
+   Uses the same legacy queue and worker as Gemini CLI, and `cursor` as the agent key. `bash setup.sh --integrations` installs it when Cursor is detected.
 
 8. **Hermes Agent TTS** (`~/.hermes/hooks/afterwords-tts/` + `scripts/`) — separate setup; not changed by the coding-agent installer. Keep the live gateway untouched unless explicitly requested. (a) Shell hook (`afterwords-post-llm.sh`) fires on `post_llm_call`, strips markdown, chunks text (~400-char sentence boundaries), pipelines synthesis+playback, archives MP3+txt to `~/.hermes/tts-archive/`. (b) Native Python hook (`handler.py`) fires on `agent:end`, acquires the shared play lock, runs cancellable async `afplay`, and publishes its text completion sidecar only after every requested chunk has a valid archived MP3. Partial chunks remain forensic evidence without a completion sidecar and are not feed-eligible. (c) Command provider (`afterwords-tts-command.sh`) synthesizes the real output artifact synchronously. Complete chunk delivery returns zero; partial output is preserved with a nonzero exit; total failure removes the output.
 

@@ -4,7 +4,7 @@
 
 **[Listen to the voice demos →](https://adrianwedd.github.io/afterwords/)** &nbsp; [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adrianwedd/afterwords/blob/main/colab/afterwords_comparison.ipynb)
 
-Clone any voice from a 15-second YouTube clip and run it locally on your Mac. Use it as a standalone TTS API, or wire it into any AI coding harness — **Claude Code**, **Codex CLI**, **Cursor**, **Gemini CLI / Antigravity (agy)**, or **Hermes Agent** — to hear every response spoken aloud. **102 flagship voice families** (198 profiles, all cloned with **Qwen3-TTS 0.6B**, the default cloning path; the higher-fidelity 1.7B model loads via `--with-1.7b`), plus **2 verified alternatives** (Voxtral, SoproTTS) and **13 scaffolded backends** (OpenVoice v2, F5-TTS, CosyVoice2, GPT-SoVITS, XTTS v2, IndexTTS-2, NeuTTS Air, Spark-TTS, Dia2, YourTTS, SV2TTS, MockingBird, FireRedTTS-2) that load correctly but have known installation issues on Apple Silicon — see the [Backend Status](#backend-status) table for details.
+Clone any voice from a 15-second YouTube clip and run it locally on your Mac. Use it as a standalone TTS API, or wire it into any AI coding harness — **Claude Code**, **Codex CLI**, **Cursor**, **Gemini CLI / Antigravity (agy)**, or **Hermes Agent** — to hear every response spoken aloud. **102 flagship voice families** (198 profiles, all cloned with **Qwen3-TTS 0.6B**, the default cloning path; the higher-fidelity 1.7B model loads via `--with-1.7b`), plus **2 verified alternatives** (Voxtral, SoproTTS), **1 experimental opt-in backend** (`fish-drama3`, Fish Audio Drama 3) and **13 scaffolded backends** (OpenVoice v2, F5-TTS, CosyVoice2, GPT-SoVITS, XTTS v2, IndexTTS-2, NeuTTS Air, Spark-TTS, Dia2, YourTTS, SV2TTS, MockingBird, FireRedTTS-2) that load correctly but have known installation issues on Apple Silicon — see the [Backend Status](#backend-status) table for details.
 
 Local synthesis needs no cloud API key or subscription. Initial installation downloads packages and model weights; optional YouTube cloning and cloud commands access external services. Agent integrations retain spoken-text and audio archives locally. The voice comes from a 15-second audio sample — yours, a friend's, or anyone on YouTube.
 
@@ -91,7 +91,7 @@ The watcher depends on Codex's local session file format, which may shift betwee
 
 Gemini CLI ships hook support, including a `gemini hooks migrate --from-claude` subcommand. Tempting — but in our testing it has a silent-write bug: when run from `$HOME` it reports success but leaves `~/.gemini/settings.json` unchanged (it writes via `setValue("Workspace", ...)` which is read-only when cwd == home). Even when the migrate succeeds elsewhere, the resulting config wouldn't work for TTS because the **payload schema differs**: Claude sends `last_assistant_message`, Gemini sends `prompt_response`.
 
-So we ship a small adapter instead. `setup.sh --integrations` installs `~/.claude/hooks/gemini-tts-hook.sh` (it normalises `prompt_response` → the existing Claude tts-hook + worker chain) and prints the JSON snippet to add to `~/.gemini/settings.json`:
+So we ship a small adapter instead. `setup.sh --integrations` installs `~/.claude/hooks/gemini-tts-hook.sh` (it converts `prompt_response` into the item format read by the legacy `tts-worker.sh`) and prints the JSON snippet to add to `~/.gemini/settings.json`:
 
 ```json
 {
@@ -114,7 +114,7 @@ So we ship a small adapter instead. `setup.sh --integrations` installs `~/.claud
 Two things to know:
 
 - Gemini fires `AfterAgent` (analogue of Claude's `Stop`); there's no clean `SubagentStop` analogue, so per-agent voice mapping via `.afterwords` is Claude-only for now.
-- The adapter writes into Claude's TTS queue directory (`/tmp/claude-tts-queue/`) and the same worker drains both Claude and Gemini sessions atomically. No coordination needed.
+- The adapter writes to `/tmp/claude-tts-queue/`, which `~/.claude/hooks/tts-worker.sh` drains. Despite the name, this is a legacy queue that only the Gemini CLI and Cursor adapters still use. On a current installation, Claude Code uses the [managed runtime](#the-hook) instead.
 
 Test: `gemini -p "say hi"` should speak the response via Afterwords using your default voice.
 
@@ -201,7 +201,7 @@ Cursor 1.7+ fires an `afterAgentResponse` hook when the agent completes a respon
 }
 ```
 
-The hook reuses the same TTS worker queue (`/tmp/claude-tts-queue/`) and `tts-worker.sh` as the Claude Code integration. Voice is resolved from `.afterwords` using the agent key `cursor`.
+The hook uses the legacy queue (`/tmp/claude-tts-queue/`) and `~/.claude/hooks/tts-worker.sh`, which it shares with the Gemini CLI adapter. Claude Code does not use them on a current installation. Voice is resolved from `.afterwords` using the agent key `cursor`.
 
 ```
 cursor: lister
@@ -332,7 +332,7 @@ The skill handles voice selection, server health checks, synthesis, and playback
 │  Your Mac (Apple Silicon, 16 GB+)                               │
 │                                                                  │
 │  ┌──────────────────────────┐                                    │
-│  │  Multi-Backend TTS       │  ← MLX Qwen3 + 15 alt backends    │
+│  │  Multi-Backend TTS       │  ← MLX Qwen3 + 16 alt backends    │
 │  │  localhost:7860           │  ← 198 voice profiles (102 fam)   │
 │  │  /synthesize?text=...     │  ← ~20s per sentence (Qwen3)      │
 │  └────────────┬─────────────┘                                    │
@@ -342,7 +342,7 @@ The skill handles voice selection, server health checks, synthesis, and playback
 │  │  ┌─────────┴──────────┐   ┌────────────────────────────┐  │   │
 │  │  │  Claude Code       │   │  Codex CLI                 │  │   │
 │  │  │  Stop hook →       │   │  JSONL watcher →           │  │   │
-│  │  │  tts-hook.sh       │   │  codex-tts-hook.sh         │  │   │
+│  │  │  claude-tts-hook.sh│   │  codex-tts-hook.sh         │  │   │
 │  │  └────────────────────┘   └────────────────────────────┘  │   │
 │  │  ┌─────────────────────┐  ┌────────────────────────────┐  │   │
 │  │  │  Hermes Agent       │  │  Antigravity CLI (agy)     │  │   │
@@ -373,13 +373,14 @@ The following optional backends have working code but currently have installatio
 
 #### Backend Status
 
-**Verified** backends clone voices end-to-end on Apple Silicon (tested). **Scaffolded** backends have working code but known installation issues — see linked issues for status.
+**Verified** backends clone voices end-to-end on Apple Silicon (tested). **Scaffolded** backends have working code but known installation issues — see linked issues for status. **Experimental** means it runs but its output has not passed listening acceptance; see [expressive/README.md](expressive/README.md).
 
 | Backend | Status | License | Languages | Sample rate | Reference text |
 |---------|--------|---------|-----------|-------------|----------------|
 | `qwen3-0.6b`, `qwen3-1.7b` | ✅ recommended | model-dependent | en/zh/ja/ko/es/fr/de/it/pt/ru | 24 kHz | required |
 | `voxtral` | ✅ verified (preset voices) | model-dependent | preset voices | 24 kHz | ignored |
 | `soprotts` | ✅ verified | Apache-2.0 | en | 24 kHz | optional |
+| `fish-drama3` | 🧪 experimental, opt-in local sidecar | Fish Audio Community License | en | 44.1 kHz | required |
 | `openvoice-v2` | 🔧 scaffolded | MIT | en/es/fr/zh/ja/ko | 22.05 kHz | optional |
 | `f5-tts` | 🔧 scaffolded | CC-BY-NC default weights | en/zh | 24 kHz | required |
 | `cosyvoice2` | 🔧 scaffolded | Apache-2.0 | en/zh/ja/ko/de/es/fr/it/ru | 24 kHz | required |
@@ -408,7 +409,7 @@ GET  /health
        Current backend ids:
        qwen3-0.6b, qwen3-1.7b, voxtral, openvoice-v2, f5-tts, cosyvoice2,
        gpt-sovits, xtts-v2, indextts-2, neutts-air, spark-tts, dia2, yourtts, firered-tts-2,
-       sv2tts, mockingbird, soprotts
+       sv2tts, mockingbird, soprotts, fish-drama3
 
 GET  /synthesize?text=Hello&voice=galadriel&lang=en
        → audio/wav (16-bit PCM)
@@ -448,11 +449,27 @@ afterwords restart                        # apply
 
 ### The Hook
 
-Claude Code's [Stop hook](https://docs.anthropic.com/en/docs/claude-code/hooks) fires after every response. The hook extracts the response text, strips markdown, and atomically writes a JSON item to the shared queue directory (`/tmp/claude-tts-queue/`). A background worker with `mkdir`-based locking (macOS has no `flock`) claims items one at a time and prevents overlapping audio via a shared play lock (`/tmp/afterwords-play.lock`) coordinated across all seven CLI integrations.
+`setup.sh --integrations` registers one command for Claude Code's [Stop and SubagentStop hooks](https://docs.anthropic.com/en/docs/claude-code/hooks). It runs from a private managed runtime, a copy of the source under `~/Library/Application Support/Afterwords/watchers/runtime/`:
+
+1. `claude-tts-hook.sh` receives the hook payload.
+2. `claude_session_hook.py`, the session matcher, matches the reply to its UUID in the session transcript. Without a match it publishes nothing.
+3. `watcher/queue.py` strips markdown and publishes the reply once to the durable queue, under `~/Library/Application Support/Afterwords/watchers/queues/claude/`.
+4. `watcher/drain.py` runs `codex-tts-worker.sh`, which synthesizes, plays and archives the reply. Codex, OpenCode and AGy use this worker too.
+
+Editing the source does not change the installed copy. `afterwords watchers stage all` refreshes it, and `afterwords integrations` checks the hook registration and compares the installed runtime with the source.
+
+A shared play lock (`/tmp/afterwords-play.lock`) prevents overlapping audio across all seven CLI integrations.
+
+**Legacy path:** `/tmp/claude-tts-queue/` and `~/.claude/hooks/tts-worker.sh` are still installed because the Gemini CLI and Cursor adapters use them. Claude Code does not use them on a current installation, so changing them does not change Claude's speech. An older installation moves to the managed runtime when you run `setup.sh --integrations` again.
 
 ### The Queue
 
-Fast conversations generate responses faster than TTS can synthesise. The shared worker keeps up to 25 queued items, discarding oldest when it overflows. Text is split into roughly 400-character sentence chunks using the canonical helper; synthesis of chunk N+1 runs in the background while chunk N plays. First-audio latency depends on the model, text, and queue.
+Fast conversations generate responses faster than TTS can synthesise. The two queues handle that differently:
+
+- **Managed queue** (Claude Code, AGy, Codex, OpenCode): keeps every pending reply and plays each session's replies oldest first. A failure before playback is retried, up to three attempts. Once audio may have started, the reply is never replayed.
+- **Legacy queue** (Gemini CLI, Cursor): keeps up to 25 items and discards the oldest when it overflows.
+
+Both workers split text into roughly 400-character sentence chunks using the canonical helper; synthesis of chunk N+1 runs in the background while chunk N plays. First-audio latency depends on the model, text, and queue.
 
 Each chunk is archived as an MP3 plus a sidecar TXT file under the CLI's own archive directory:
 
@@ -460,12 +477,14 @@ Each chunk is archived as an MP3 plus a sidecar TXT file under the CLI's own arc
 |-----|-------------------|-------|
 | Claude Code | `~/.claude/tts-archive/` | |
 | Codex CLI | `~/.codex/tts-archive/` | |
-| AGy | `~/.claude/tts-archive/` | shares Claude Code's worker |
+| OpenCode | `~/.opencode/tts-archive/` | |
+| AGy | `~/.claude/tts-archive/` | managed runtime; shares Claude Code's archive |
+| Gemini CLI, Cursor | `~/.claude/tts-archive/` | legacy worker; shares Claude Code's archive |
 | Hermes (native hook + command provider) | `~/.hermes/tts-archive/` | shell hook is playback-only |
 
 Archiving requires `lame` (`brew install lame`).
 
-> **Privacy note:** sidecar `.txt` files contain the exact text spoken — including code snippets and file paths. They persist on local disk and are never uploaded. Clean with `rm ~/.claude/tts-archive/*.txt` or remove the `lame ... && printf ...` block from `~/.claude/hooks/tts-worker.sh` to disable archiving entirely.
+> **Privacy note:** sidecar `.txt` files contain the exact text spoken — including code snippets and file paths. They persist on local disk and are never uploaded. Clean with `rm ~/.claude/tts-archive/*.txt`. The managed queue also keeps the text of finished replies in its receipts under `~/Library/Application Support/Afterwords/watchers/queues/`. There is no setting that turns archiving off, and editing `~/.claude/hooks/tts-worker.sh` affects only Gemini CLI and Cursor.
 
 ## Requirements
 
@@ -486,6 +505,10 @@ afterwords/
 ├── chunk_text.py             ← sentence-boundary chunker (Python-importable)
 ├── codex_session_hook.py     ← Codex JSONL parser (strip + agent-type extraction)
 ├── agy_session_hook.py       ← AGy transcript parser (last model response)
+├── claude_session_hook.py    ← Claude session matcher (reply → transcript UUID)
+├── watcher/                  ← managed runtime: durable queue, drain supervisor, installer
+├── codex/, opencode/         ← login watchers
+├── .claude/hooks/            ← hook adapters + codex-tts-worker.sh, the managed playback worker
 ├── tests/                    ← pytest suite (520+ tests, no GPU needed)
 ├── backends/                 ← Backend Protocol + concrete backends + registry CLI
 ├── scripts/
@@ -509,19 +532,26 @@ afterwords/
 │   └── ...                   ← 102 families / 198 profiles (Qwen3-0.6B)
 └── README.md
 
-~/.claude/                    ← only with Claude Code integration
-├── settings.json             ← Stop + SubagentStop hooks registered here
+~/.claude/                    ← only with agent integrations
+├── settings.json             ← Claude Stop + SubagentStop hooks registered here
 └── hooks/
-    ├── tts-hook.sh           ← queue response for TTS (Claude Code)
-    ├── tts-worker.sh         ← process JSON queue, play audio (shared by Claude/AGy/Gemini)
+    ├── gemini-tts-hook.sh    ← Gemini CLI adapter (normalises prompt_response)
+    ├── cursor-tts-hook.sh    ← Cursor adapter
+    ├── tts-worker.sh         ← legacy worker, used by Gemini CLI and Cursor only
     ├── strip-markdown.py     ← clean text for TTS
     ├── chunk-text.py         ← sentence-boundary text splitter
-    ├── gemini-tts-hook.sh    ← Gemini CLI adapter (normalises prompt_response)
-    ├── agy-tts-hook.sh       ← AGy Stop hook adapter
-    ├── agy-session-hook.py   ← AGy transcript parser
-    ├── codex-tts-hook.sh     ← Codex per-session hook
-    ├── codex-tts-worker.sh   ← Codex per-session worker (independent queue)
-    └── codex-tts-watch.sh    ← Codex JSONL session watcher daemon
+    ├── summarize-for-tts.py  ← optional long-reply summarizer (legacy worker)
+    ├── tts-hook.sh           ← legacy Claude hook, not registered on a current installation
+    └── agy-tts-hook.sh, agy-session-hook.py  ← older copies; AGy runs from the managed runtime
+
+~/Library/Application Support/Afterwords/watchers/   ← managed: Claude, AGy, Codex, OpenCode
+├── runtime/                  ← installed copy of the source
+│   ├── .claude/hooks/claude-tts-hook.sh   ← Claude Stop + SubagentStop target
+│   ├── .claude/hooks/agy-tts-hook.sh      ← AGy Stop target
+│   ├── .claude/hooks/codex-tts-worker.sh  ← shared playback worker
+│   ├── claude_session_hook.py             ← Claude session matcher
+│   └── watcher/                           ← queue.py, drain.py
+└── queues/                   ← durable queue + receipts, per agent and session
 
 ~/.hermes/
 ├── hooks/afterwords-tts/     ← Hermes native Python hook (agent:end)
@@ -529,11 +559,14 @@ afterwords/
 │   └── handler.py
 └── tts-archive/              ← Hermes MP3 + txt sidecars
 
-~/.claude/tts-archive/        ← Claude/AGy/Gemini MP3 + txt sidecars
+~/.claude/tts-archive/        ← Claude/AGy/Gemini/Cursor MP3 + txt sidecars
 ~/.codex/tts-archive/         ← Codex MP3 + txt sidecars
+~/.opencode/tts-archive/      ← OpenCode MP3 + txt sidecars
 
 ~/Library/LaunchAgents/
-└── com.afterwords.tts-server.plist  ← auto-start on login
+├── com.afterwords.tts-server.plist          ← auto-start on login
+├── au.wedd.afterwords-codex-watch.plist     ← Codex login watcher
+└── au.wedd.afterwords-opencode-watch.plist  ← OpenCode login watcher
 ```
 
 ## Included Voices
@@ -593,8 +626,8 @@ The full gallery includes 102 voice families spanning British comedy (Blackadder
 | Voice sounds wrong/garbled | Re-clone with a better reference clip; verify transcript accuracy |
 | 40+ seconds per request | Restart the server (model may be reloading per-request) |
 | `/voice` not working | Enable with `/voice` command in Claude Code; requires Claude.ai account |
-| Hook not firing (Claude) | Open `/hooks` in Claude Code to verify; or restart session |
-| Hook not firing (Codex) | Check `$CODEX_THREAD_ID` is set; run `afterwords codex-hook status` |
+| Hook not firing (Claude) | Run `afterwords integrations`; open `/hooks` in Claude Code to verify; or restart session |
+| Hook not firing (Codex) | Run `afterwords watchers status codex`; in per-session mode, check `$CODEX_THREAD_ID` is set and run `afterwords codex-hook status` |
 | Hook not firing (AGy) | Verify `~/.gemini/config/hooks.json` has `afterwords-tts` entry; run `agy` from the project directory |
 | Hook not firing (Gemini) | Check `~/.gemini/settings.json` has `AfterAgent` hook; ensure `gemini-tts-hook.sh` is executable |
 | Hook not speaking (Hermes) | Check `afterwords status`; verify `hooks_auto_accept: true` in Hermes config |
