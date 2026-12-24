@@ -313,3 +313,24 @@ def test_detached_playback_holds_the_lock_with_a_live_owner(hook_env, tmp_path):
         time.sleep(0.1)
     assert not lock.exists() and not pid_file.exists(), "lock kept after playback"
     assert "afplay " in log.read_text()
+
+
+def test_rapid_replies_are_all_spoken_in_order(hook_env):
+    """A follow-up sent during a long answer waits its turn instead of racing for the lock."""
+    env, log, workdir = hook_env
+    env.pop("AFTERWORDS_HOOK_FOREGROUND", None)
+    env["AFTERWORDS_SHELL_SCOPE"] = "cli"
+    bindir = Path(env["PATH"].split(":", 1)[0])
+    (bindir / "afplay").write_text(SLOW_AFPLAY_STUB.replace("sleep 3", "sleep 1"))
+    (bindir / "curl").write_text(BIG_WAV_CURL_STUB)
+
+    words = ["alpha", "bravo", "charlie", "delta", "echo"]
+    for word in words:
+        assert run_hook(env, workdir, f"Reply {word}.", platform="cli").returncode == 0
+
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline and log.read_text().count("afplay ") < len(words):
+        time.sleep(0.1)
+    spoken = [w for line in synth_calls(log) for w in words if f"Reply {w}." in line]
+    assert spoken == words
+    assert log.read_text().count("afplay ") == len(words)

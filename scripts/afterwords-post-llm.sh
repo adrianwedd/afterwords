@@ -228,11 +228,6 @@ if [ -z "$CLEAN" ]; then
     exit 0
 fi
 
-# ── Check server health ────────────────────────────────────────────────────
-if ! curl -s --max-time 2 "$AFTERWORDS_HEALTH" > /dev/null 2>&1; then
-    exit 0  # Server not running, fail silently
-fi
-
 # ── Resolve voice ──────────────────────────────────────────────────────────
 # ONE implementation, shared with the gateway hook: repo-root
 # `voice_resolution.py`. It owns the precedence (project .afterwords agent key
@@ -358,6 +353,13 @@ fi
 # detached with stdio off Hermes' pipes so the hook returns immediately.
 # AFTERWORDS_HOOK_FOREGROUND=1 keeps the old synchronous behaviour (tests, debugging).
 speak_pipeline() {
+# Wait for the previous reply, so replies are spoken in order and none gives up on the
+# lock while an earlier one is still talking. The name check guards against a reused PID.
+while [ -n "${PREVIOUS_SPEAKER:-}" ] && \
+      ps -o command= -p "$PREVIOUS_SPEAKER" 2>/dev/null | grep -q 'afterwords-post-llm'; do
+    sleep 0.2
+done
+curl -s --max-time 2 "$AFTERWORDS_HEALTH" > /dev/null 2>&1 || exit 0  # server not running
 # $$ is still the hook script here, which exits while this plays. A lock with a dead
 # owner looks stale and gets taken, so record this subshell. (macOS bash has no BASHPID.)
 PLAY_OWNER=$(exec sh -c 'echo "$PPID"')
@@ -448,9 +450,13 @@ if [ "${AFTERWORDS_HOOK_FOREGROUND:-}" = "1" ]; then
     ( speak_pipeline )
     exit $?
 fi
+LAST_SPEAKER="${PLAY_PID%.pid}-hermes-last.pid"
+PREVIOUS_SPEAKER=$(cat "$LAST_SPEAKER" 2>/dev/null || true)
+case "$PREVIOUS_SPEAKER" in *[!0-9]*) PREVIOUS_SPEAKER="" ;; esac
 # Ignore HUP so closing the terminal mid-sentence doesn't orphan the play lock
 # half-released; the pipeline's own EXIT trap still cleans up.
 ( trap '' HUP; speak_pipeline ) </dev/null >/dev/null 2>>"$HOOK_LOG" &
+echo "$!" > "$LAST_SPEAKER"
 disown 2>/dev/null || true
 exit 0
 

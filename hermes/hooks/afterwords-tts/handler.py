@@ -467,6 +467,27 @@ async def handle(event_type: str, context: dict) -> None:
         log.info("aiohttp not installed — skipping local TTS (messaging-only install)")
         return
 
+    # Hermes awaits agent:end handlers BEFORE it delivers the reply
+    # (gateway/run_turn.py: _hmwa_post_turn_hooks, then _deliver_turn_response…),
+    # so anything awaited here withholds the text.  Do the rest in a background
+    # task and return at once; the module-level set keeps a strong reference so
+    # the loop cannot garbage-collect the task mid-sentence.
+    task = asyncio.create_task(_speak_reply(dict(context), response))
+    _SPEAK_TASKS.add(task)
+    task.add_done_callback(_speak_task_done)
+
+
+_SPEAK_TASKS: set = set()
+_SPEAK_TURN = asyncio.Lock()  # first come, first served, so replies keep their order
+
+
+async def _speak_reply(context: dict, response: str) -> None:
+    """Speak one reply, after any earlier replies have finished."""
+    async with _SPEAK_TURN:
+        await _speak_reply_now(context, response)
+
+
+async def _speak_reply_now(context: dict, response: str) -> None:
     # Check server health
     try:
         async with aiohttp.ClientSession() as session:
@@ -500,18 +521,7 @@ async def handle(event_type: str, context: dict) -> None:
         return
 
     log.info("Speaking: voice=%s, chunks=%d, total_chars=%d", voice, len(chunks), len(clean_text))
-    # Hermes awaits agent:end handlers BEFORE it delivers the reply
-    # (gateway/run_turn.py: _hmwa_post_turn_hooks, then _deliver_turn_response…),
-    # so awaiting playback here withholds the text until the audio — and any
-    # wait on the shared play lock — has finished.  Speak in a background task
-    # and return at once; the module-level set keeps a strong reference so the
-    # loop cannot garbage-collect the task mid-sentence.
-    task = asyncio.create_task(_speak_chunked(chunks, voice))
-    _SPEAK_TASKS.add(task)
-    task.add_done_callback(_speak_task_done)
-
-
-_SPEAK_TASKS: set = set()
+    await _speak_chunked(chunks, voice)
 
 
 def _speak_task_done(task) -> None:
