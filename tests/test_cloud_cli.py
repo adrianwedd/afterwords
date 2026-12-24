@@ -23,16 +23,31 @@ FAKE_CURL = """\
 import json, os, sys
 args = sys.argv[1:]
 url = next(a for a in args if a.startswith("http"))
-if not url.startswith(os.environ["FAKE_API"]):
-    sys.exit(7)  # local server: not running
-with open(os.environ["CURL_LOG"], "a") as f:
-    f.write(json.dumps(args) + "\\n")
-if "-o" in args:
-    with open(args[args.index("-o") + 1], "wb") as f:
-        f.write(b"RIFFfake")
-    sys.stdout.write("200")
+plan = json.loads(os.environ["FAKE_PLAN"])
+if url.startswith("http://localhost:"):
+    if plan["reload"] is None:
+        sys.exit(7)  # local server: not running
+    status, body = plan["reload"] if url.endswith("/reload") else (200, {"status": "ok"})
+elif not url.startswith(plan["api"]):
+    sys.exit(6)
 else:
-    sys.stdout.write(os.environ["FAKE_BODY"] + "\\n" + os.environ["FAKE_STATUS"])
+    log = os.environ["CURL_LOG"]
+    done = len(open(log).readlines()) if os.path.exists(log) else 0
+    with open(log, "a") as f:
+        f.write(json.dumps(args) + "\\n")
+    if url.endswith("/audio"):
+        status, content, code = plan["audio"]
+        with open(args[args.index("-o") + 1], "wb") as f:
+            f.write(content.encode())
+        sys.stdout.write(str(status))
+        sys.exit(code)
+    status, body = plan["replies"][min(done, len(plan["replies"]) - 1)]
+text = body if isinstance(body, str) else json.dumps(body)
+if "-o" not in args:
+    sys.stdout.write(text)
+if "-w" in args:
+    fmt = args[args.index("-w") + 1]
+    sys.stdout.write(fmt.replace("\\\\n", "\\n").replace("%{http_code}", str(status)))
 """
 
 BSD_HEAD = """\
@@ -49,7 +64,11 @@ exec /usr/bin/head "$@"
 
 @pytest.fixture
 def cloud(tmp_path):
-    """Return run(*args, status, body, stdin) -> (result, logged curl calls)."""
+    """Return run(*args, replies=[(status, body), ...]) -> (result, cloud curl calls).
+
+    The last reply repeats. `audio` is (status, content, curl exit code) for the
+    recording download. `reload` is the local server's reply, or None when it is down.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (tmp_path / "fake_curl.py").write_text(FAKE_CURL)
@@ -66,15 +85,17 @@ def cloud(tmp_path):
     (tmp_path / "voices").mkdir()
     log = tmp_path / "curl.log"
 
-    def run(*args, status, body, stdin=""):
-        env = os.environ | {
+    def run(*args, status=200, body="", replies=None, stdin="",
+            audio=(200, "RIFFcloud", 0), reload=None):
+        inherited = {k: v for k, v in os.environ.items()
+                     if k not in ("AFTERWORDS_API_KEY", "AFTERWORDS_CLOUD_URL")}
+        env = inherited | {
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(home),
             "AFTERWORDS_REPO_DIR": str(tmp_path),
             "AFTERWORDS_NO_LAUNCHCTL": "1",
-            "FAKE_API": API,
-            "FAKE_STATUS": str(status),
-            "FAKE_BODY": body if isinstance(body, str) else json.dumps(body),
+            "FAKE_PLAN": json.dumps({"api": API, "replies": replies or [(status, body)],
+                                     "audio": audio, "reload": reload}),
             "CURL_LOG": str(log),
         }
         result = subprocess.run(
@@ -131,7 +152,7 @@ def test_push_uploads_nothing_without_a_yes(cloud, answer):
 
 def test_push_names_every_family_voice_and_asks_once(cloud):
     add_voice(cloud.voices, "picard", family="picard")
-    add_voice(cloud.voices, "picard-alt", family="picard")
+    add_voice(cloud.voices, "picard-alt", family="picard", reference_text="Engage.")
     result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
 
     question = result.stdout.partition("[y/N]")[0]
@@ -173,3 +194,111 @@ def test_voices_cloud_lists_cloud_voices(cloud):
                       body=[{"name": "cloudpicard", "backend": "qwen3-0.6b", "voice_id": VOICE_ID}])
 
     assert "cloudpicard" in result.stdout, result.stdout + result.stderr
+
+
+def test_push_sends_the_requested_voice_first_and_skips_identical_copies(cloud):
+    """The free tier holds one voice, so it must go to the one that was asked for."""
+    add_voice(cloud.voices, "picard", family="picard", backend=None)
+    add_voice(cloud.voices, "picard-copy", family="picard", reference_audio="picard-ref.wav")
+    add_voice(cloud.voices, "a-variant", family="picard", reference_text="Engage.")
+    result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert [form_fields(c)["name"][1] for c in calls] == ["picard", "a-variant"]
+    assert "picard-copy" not in result.stdout
+
+
+def test_push_fails_when_any_upload_fails(cloud):
+    add_voice(cloud.voices, "picard", family="picard")
+    add_voice(cloud.voices, "picard-alt", family="picard", reference_text="Engage.")
+    result, _ = cloud("push", "picard", stdin="y\n",
+                      replies=[(201, {"voice_id": VOICE_ID}), (429, {"error": "voice_limit_exceeded"})])
+
+    assert result.returncode == 1
+    assert "Pushed 1, failed 1" in result.stdout
+
+
+@pytest.mark.parametrize("body", ["", "{}", "<html>"])
+def test_push_keeps_the_old_id_when_the_reply_has_none(cloud, body):
+    profile = add_voice(cloud.voices, "picard", cloud_voice_id="old-id")
+    result, _ = cloud("push", "picard", status=201, body=body, stdin="y\n")
+
+    assert result.returncode == 1
+    assert json.loads(profile.read_text())["cloud_voice_id"] == "old-id"
+
+
+def test_push_sends_the_voice_language(cloud):
+    add_voice(cloud.voices, "amelie", lang="fr")
+    _, calls = cloud("push", "amelie", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert form_fields(calls[0])["lang"][1] == "fr"
+
+
+def test_push_rejects_an_unreadable_profile_before_asking(cloud):
+    (cloud.voices / "broken.json").write_text("{")
+    result, calls = cloud("push", "broken", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+
+    assert result.returncode == 1
+    assert "[y/N]" not in result.stdout
+    assert calls == []
+
+
+META = {"name": "picard", "ref_text": "Make it so.", "backend": "qwen3-0.6b"}
+
+
+def snapshot(voices: Path) -> dict[str, bytes]:
+    return {f.name: f.read_bytes() for f in voices.iterdir()}
+
+
+@pytest.mark.parametrize("audio", [
+    (500, "", 0), (200, "RIFFpart", 18), (200, "<html>", 0),
+], ids=["http-error", "cut-off", "not-a-wav"])
+def test_failed_pull_leaves_existing_voice_untouched(cloud, audio):
+    add_voice(cloud.voices, "picard")
+    before = snapshot(cloud.voices)
+    result, _ = cloud("pull", VOICE_ID, body=META, audio=audio, stdin="y\n")
+
+    assert result.returncode == 1
+    assert snapshot(cloud.voices) == before
+
+
+@pytest.mark.parametrize("answer", ["", "n\n"], ids=["no-stdin", "no"])
+def test_pull_replaces_an_existing_voice_only_after_a_yes(cloud, answer):
+    add_voice(cloud.voices, "picard")
+    before = snapshot(cloud.voices)
+    result, _ = cloud("pull", VOICE_ID, body=META, stdin=answer)
+    assert result.returncode == 1
+    assert snapshot(cloud.voices) == before
+
+    result, _ = cloud("pull", VOICE_ID, body=META, stdin="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (cloud.voices / "picard-ref.wav").read_bytes() == b"RIFFcloud"
+    assert sorted(snapshot(cloud.voices)) == ["picard-ref.wav", "picard.json"]
+
+
+@pytest.mark.parametrize("name", ["../escape", "/abs", ".hidden", "two\nlines"])
+def test_pull_rejects_a_name_that_is_not_a_plain_filename(cloud, name):
+    result, _ = cloud("pull", VOICE_ID, body=META | {"name": name})
+
+    assert result.returncode == 1
+    assert "name" in result.stdout
+    assert snapshot(cloud.voices) == {}
+    assert not (cloud.voices.parent / "escape.json").exists()
+
+
+@pytest.mark.parametrize("reload, ready", [
+    ((200, {"status": "ok", "reloaded": ["picard"]}), True),
+    ((200, {"status": "ok", "reloaded": ["other"]}), False),
+    ((404, {"error": "gallery reload not enabled"}), False),
+    ((500, {"status": "failed", "errors": []}), False),
+])
+def test_pull_says_ready_only_when_the_server_loaded_the_voice(cloud, reload, ready):
+    result, _ = cloud("pull", VOICE_ID, body=META, reload=reload)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("picard is ready" in result.stdout) is ready
+
+
+def test_listed_cloud_id_works_with_pull(cloud):
+    result, _ = cloud("voices", "--cloud",
+                      body=[{"name": "picard", "backend": "qwen3-0.6b", "voice_id": VOICE_ID}])
+    assert VOICE_ID in result.stdout
