@@ -17,8 +17,6 @@
         <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>HOME</key>
         <string>__HOME__</string>
-        <key>AFTERWORDS_SEND_TO</key>
-        <string>discord,telegram</string>
     </dict>
     <key>RunAtLoad</key><true/>
     <key>StartInterval</key><integer>60</integer>

@@ -13,7 +13,7 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 
 ### Fixed (message feed)
 
-- **The feed job no longer depends on Homebrew's Python link** — `scripts/run-tts-feed.sh` picks a working interpreter, the launchd job is kept as a template, and `afterwords status` reports a feed job that cannot run.
+- **The feed job no longer depends on Homebrew's Python link** — `scripts/run-tts-feed.sh` picks a working interpreter, the launchd job is kept as a template that sends nothing until `~/.afterwords` has a `send_to:` line, and `afterwords status` reports a feed job that cannot run.
 - **A feed pass lists each archive once** instead of once per waiting reply (30 s to under 1 s on a 38,000-file archive), and counts transcripts without audio in one line.
 
 ### Changed

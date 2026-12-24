@@ -290,7 +290,9 @@ Seen markers: current Hermes response groups are keyed by `hermes:<base-stem>` (
 `scripts/launchd/com.afterwords.tts-feed.plist.template` runs `scripts/run-tts-feed.sh`,
 which picks a working Python itself. Fill in `__REPO__` and `__HOME__`, save it in
 `~/Library/LaunchAgents/`, and load it with `launchctl bootstrap gui/$(id -u) <file>`.
-Before the first load, run `scripts/run-tts-feed.sh --once --dry-run`: it should list only
+The job sends nothing until you add a `send_to:` line to `~/.afterwords`. It does not run in
+a project folder, so a project's `.afterwords` does not affect it. Before the first load, run
+`<repo>/scripts/run-tts-feed.sh --once --dry-run` from your home folder: it should list only
 replies you want sent. `afterwords status` reports a feed job that is failing or not loaded.
 
 ### Delivery ownership and de-duplication

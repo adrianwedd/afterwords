@@ -1103,3 +1103,23 @@ def test_feed_launcher_runs_with_an_empty_environment(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "--dry-run" in result.stdout
+
+
+def test_feed_job_template_sends_nowhere_by_default(tmp_path, monkeypatch):
+    """The template's own environment must leave the choice to send_to: in ~/.afterwords."""
+    import plistlib
+    template = os.path.join(os.path.dirname(__file__), "..", "scripts", "launchd",
+                            "com.afterwords.tts-feed.plist.template")
+    with open(template, "rb") as f:
+        job = plistlib.load(f)
+    monkeypatch.delenv("AFTERWORDS_SEND_TO", raising=False)
+    for key, value in job["EnvironmentVariables"].items():
+        if key not in ("HOME", "PATH"):
+            monkeypatch.setenv(key, value)
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "home.afterwords"
+    monkeypatch.setattr(tfs, "HOME_AFTERWORDS", config)
+
+    assert tfs.resolve_send_to() == set()
+    config.write_text("send_to: discord\n")
+    assert tfs.resolve_send_to() == {"discord"}
