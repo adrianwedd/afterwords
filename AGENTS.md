@@ -108,8 +108,10 @@ The server (server.py) and voice cloning (clone-voice.sh) are fully independent 
 | Key | Integration |
 |-----|-------------|
 | `default` | Fallback for all agents |
+| `claude` | Claude Code main conversation (no `agent_type`); falls back to `default` |
 | subagent type (e.g. `feature-dev:code-architect`) | Claude Code — reads `agent_type` from Stop event; built-in types (Explore, Plan, general-purpose) are silently skipped |
 | `codex` | Codex CLI watcher |
+| `opencode` | OpenCode watcher |
 | `agy` | Antigravity CLI |
 | `gemini` | Gemini CLI |
 | `cursor` | Cursor IDE |
