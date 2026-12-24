@@ -12,7 +12,7 @@
 #   logs         Tail the server log
 #   voices       List available voices (--demo, --cloud)
 #   clone        Clone a new voice from YouTube
-#   push         Push a voice (and family variants) to the cloud
+#   push         Push a voice to the cloud
 #   pull         Pull a cloud voice to local voices/
 #   setup-cloud  Configure cloud API key and URL
 #   codex-hook   Manage the repo-local Codex CLI watcher
@@ -598,7 +598,7 @@ for v in data.get('voices', []):
                 -H "Authorization: Bearer $CLOUD_API_KEY" \
                 "$CLOUD_URL/v1/voices" 2>/dev/null)
             http_code=$(printf '%s' "$full_response" | tail -1)
-            cloud_body=$(printf '%s' "$full_response" | head -n -1)
+            cloud_body=$(printf '%s' "$full_response" | sed '$d')
             if [ "$http_code" = "200" ]; then
                 printf '%s' "$cloud_body" | python3 -c "
 import sys, json
@@ -609,8 +609,8 @@ else:
     for v in voices:
         name = v.get('name', '?')
         backend = v.get('backend', '?')
-        vid = v.get('voice_id', '')[:8]
-        print(f'    \033[0;36m{name:<30}\033[0m \033[2m{backend}  {vid}...\033[0m')
+        vid = v.get('voice_id', '')
+        print(f'    \033[0;36m{name:<30}\033[0m \033[2m{backend}  {vid}\033[0m')
 "
             else
                 warn "Could not fetch cloud voices (HTTP ${http_code})"
@@ -1216,92 +1216,102 @@ cmd_push() {
     rule
     echo
 
-    # Collect all profiles to push (by family, or just this one if no family)
-    local profiles_list
-    profiles_list=$(VOICES_DIR="$REPO_DIR/voices" VOICE_NAME="$name" python3 -c "
-import json, glob, os
-name = os.environ['VOICE_NAME']
-voices_dir = os.environ['VOICES_DIR']
-base_file = os.path.join(voices_dir, name + '.json')
-try:
-    base = json.load(open(base_file))
-except Exception as e:
-    print(f'ERROR: {e}', flush=True)
-    raise SystemExit(1)
-family = base.get('family', '')
-results = []
-for f in sorted(glob.glob(os.path.join(voices_dir, '*.json'))):
-    try:
-        p = json.load(open(f))
-        if family and p.get('family') == family:
-            results.append(f)
-        elif not family and p.get('name') == name:
-            results.append(f)
-    except Exception:
-        pass
-print('\n'.join(results))
+    # Read the profile once, as NUL-separated fields. The first is "ok" or the reason to
+    # stop. Anything outside voices/ is refused here, because the API can only reject
+    # a file after receiving it.
+    local state="" wav_path="" pbackend="" pref_text="" pfamily="" plang=""
+    {
+        IFS= read -r -d '' state
+        IFS= read -r -d '' wav_path
+        IFS= read -r -d '' pbackend
+        IFS= read -r -d '' pref_text
+        IFS= read -r -d '' pfamily
+        IFS= read -r -d '' plang
+    } < <(VOICES_DIR="$REPO_DIR/voices" PROFILE="$profile" VOICE_NAME="$name" python3 -c "
+import json, os, sys
+profile, name = os.environ['PROFILE'], os.environ['VOICE_NAME']
+p = json.load(open(profile, encoding='utf-8'))
+voices = os.path.realpath(os.environ['VOICES_DIR'])
+wav = os.path.realpath(os.path.join(voices, p.get('reference_audio') or ''))
+if os.path.dirname(os.path.realpath(profile)) != voices:
+    sys.stdout.write(name + ' is not a profile inside voices/. Nothing was uploaded.' + chr(0))
+    sys.exit()
+inside = wav.startswith(voices + os.sep) and os.path.isfile(wav)
+fields = ['ok' if inside else name + ' has no recording inside voices/. Nothing was uploaded.',
+          wav, p.get('backend') or 'qwen3-0.6b',
+          p.get('reference_text') or '', p.get('family') or '', p.get('lang') or '']
+sys.stdout.buffer.write(b''.join(str(f).replace(chr(0), '').encode() + bytes(1) for f in fields))
 " 2>/dev/null)
-    [ -z "$profiles_list" ] && fail "No profiles found for voice: ${name}"
+    [ "$state" = "ok" ] || fail "${state:-Could not read voices/${name}.json}"
+    wav_complete "$wav_path" || fail "$(basename "$wav_path") is not a complete WAV recording. Nothing was uploaded."
 
-    local pushed=0 failed=0
+    # The API refuses uploads without consent and records when it was given, so
+    # it must come from the user: no default yes, and no stdin means no.
+    info "This uploads the recording and its transcript to ${CLOUD_URL}:"
+    echo "      ${name}  ($(basename "$wav_path"))"
+    echo
+    echo -en "  ${BOLD}Do you have permission to use and upload the voice in this recording? [y/N]${NC} "
+    local consent=""
+    read -r consent
+    echo
+    [[ "$consent" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || fail "Cancelled: permission not confirmed. Nothing was uploaded."
 
-    while IFS= read -r pfile; do
-        [ -f "$pfile" ] || continue
+    # curl parses -F values: ',' and ';' in a path would send other files, and ';' cuts
+    # text short. So the recording goes in on stdin and text goes in --form-string.
+    local form_args=(-F "ref_audio=@-;type=audio/wav;filename=ref.wav" --form-string "consent=true"
+                     --form-string "name=$name" --form-string "backend=$pbackend")
+    [ -n "$pref_text" ] && form_args+=(--form-string "ref_text=$pref_text")
+    [ -n "$pfamily"   ] && form_args+=(--form-string "family=$pfamily")
+    [ -n "$plang"     ] && form_args+=(--form-string "lang=$plang")
 
-        local pname pbackend pref_text pfamily pwav
-        pname=$(    python3 -c "import json; p=json.load(open('$pfile')); print(p.get('name',''))" 2>/dev/null)
-        pbackend=$( python3 -c "import json; p=json.load(open('$pfile')); print(p.get('backend','qwen3-0.6b'))" 2>/dev/null)
-        pref_text=$(python3 -c "import json; p=json.load(open('$pfile')); print(p.get('reference_text') or '')" 2>/dev/null)
-        pfamily=$(  python3 -c "import json; p=json.load(open('$pfile')); print(p.get('family') or '')" 2>/dev/null)
-        pwav=$(     python3 -c "import json; p=json.load(open('$pfile')); print(p.get('reference_audio',''))" 2>/dev/null)
+    local full_response http_code http_body
+    full_response=$(curl -s -w "\n%{http_code}" --max-time 60 \
+        -X POST "${CLOUD_URL}/v1/voices" \
+        -H "Authorization: Bearer $CLOUD_API_KEY" \
+        "${form_args[@]}" < "$wav_path" 2>/dev/null)
+    http_code=$(printf '%s' "$full_response" | tail -1)
+    http_body=$(printf '%s' "$full_response" | sed '$d')
 
-        local wav_path="$REPO_DIR/voices/$pwav"
-        if [ ! -f "$wav_path" ]; then
-            warn "Skipping ${pname}: reference audio not found (${pwav})"
-            failed=$((failed + 1)); continue
-        fi
+    if [ "$http_code" != "201" ]; then
+        local err_msg
+        err_msg=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('error','unknown'))" "$http_body" 2>/dev/null || echo "$http_body")
+        fail "Failed to push ${name}: ${err_msg:-no reply from ${CLOUD_URL}} (HTTP ${http_code})"
+    fi
 
-        local form_args=(-F "name=$pname" -F "ref_audio=@${wav_path};type=audio/wav" -F "backend=$pbackend")
-        [ -n "$pref_text" ] && form_args+=(-F "ref_text=$pref_text")
-        [ -n "$pfamily"   ] && form_args+=(-F "family=$pfamily")
-
-        local full_response http_code http_body
-        full_response=$(curl -s -w "\n%{http_code}" --max-time 60 \
-            -X POST "${CLOUD_URL}/v1/voices" \
-            -H "Authorization: Bearer $CLOUD_API_KEY" \
-            "${form_args[@]}" 2>/dev/null)
-        http_code=$(printf '%s' "$full_response" | tail -1)
-        http_body=$(printf '%s' "$full_response" | head -n -1)
-
-        if [ "$http_code" = "201" ]; then
-            local voice_id
-            voice_id=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('voice_id',''))" "$http_body" 2>/dev/null)
-            PFILE="$pfile" VOICE_ID="$voice_id" python3 -c "
+    local voice_id
+    voice_id=$(python3 -c "import json,sys; v=json.loads(sys.argv[1]).get('voice_id'); print(v.strip() if isinstance(v, str) else '')" "$http_body" 2>/dev/null)
+    [ -n "$voice_id" ] \
+        || fail "${name} was accepted, but the reply had no voice ID. Check ${CYAN}afterwords voices --cloud${NC} before pushing again"
+    PFILE="$profile" VOICE_ID="$voice_id" python3 -c "
 import json, os
 p = json.load(open(os.environ['PFILE']))
 p['cloud_voice_id'] = os.environ['VOICE_ID']
 with open(os.environ['PFILE'], 'w') as f:
     json.dump(p, f, indent=2)
     f.write('\n')
-"
-            ok "${CYAN}${pname}${NC}  ${DIM}${pbackend}${NC}  →  ${voice_id}"
-            pushed=$((pushed + 1))
-        else
-            local err_msg
-            err_msg=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('error','unknown'))" "$http_body" 2>/dev/null || echo "$http_body")
-            warn "Failed to push ${pname}: ${err_msg} (HTTP ${http_code})"
-            failed=$((failed + 1))
-        fi
-    done <<< "$profiles_list"
+" || fail "${name} was uploaded as ${voice_id}, but that ID could not be saved to its profile"
 
+    ok "Pushed ${CYAN}${name}${NC}  ${DIM}${pbackend}${NC}  →  ${voice_id}"
     echo
-    if [ "$failed" -eq 0 ]; then
-        ok "Pushed ${pushed} profile(s) to ${DIM}${CLOUD_URL}${NC}"
-    else
-        warn "Pushed ${pushed}, failed ${failed}"
-        [ "$pushed" -eq 0 ] && exit 1
-    fi
-    echo
+}
+
+# True if the file is a WAV holding all the audio its header promises.
+wav_complete() {
+    python3 -c "
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+if data[:4] != b'RIFF' or data[8:12] != b'WAVE':
+    sys.exit(1)
+pos, has_format = 12, False
+while pos + 8 <= len(data):
+    kind, size = struct.unpack('<4sI', data[pos:pos + 8])
+    if kind == b'fmt ':
+        has_format = size >= 16
+    if kind == b'data':
+        sys.exit(not (has_format and 0 < size <= len(data) - pos - 8))
+    pos += 8 + size + size % 2
+sys.exit(1)
+" "$1" 2>/dev/null
 }
 
 cmd_pull() {
@@ -1321,7 +1331,7 @@ cmd_pull() {
         -H "Authorization: Bearer $CLOUD_API_KEY" \
         "${CLOUD_URL}/v1/voices/${voice_id}" 2>/dev/null)
     http_code=$(printf '%s' "$full_response" | tail -1)
-    meta_body=$(printf '%s' "$full_response" | head -n -1)
+    meta_body=$(printf '%s' "$full_response" | sed '$d')
 
     if [ "$http_code" != "200" ]; then
         local err
@@ -1330,34 +1340,46 @@ cmd_pull() {
     fi
 
     local vname
-    vname=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('name',''))" "$meta_body" 2>/dev/null)
+    vname=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('name') or '')" "$meta_body" 2>/dev/null)
     [ -z "$vname" ] && fail "Voice metadata is missing 'name' field"
 
-    local target_json="$REPO_DIR/voices/${vname}.json"
-    local target_wav="$REPO_DIR/voices/${vname}-ref.wav"
+    # The name comes from the server and becomes a filename.
+    case "$vname" in
+        .*|*/*|*[[:cntrl:]]*) fail "Unsafe voice name from the cloud: $(printf '%q' "$vname")" ;;
+    esac
 
-    [ -f "$target_json" ] && warn "Overwriting existing profile: voices/${vname}.json"
-    [ -f "$target_wav"  ] && warn "Overwriting existing audio:   voices/${vname}-ref.wav"
+    # Never replace a local voice: the cloud does not store its source, start time or notes,
+    # and other profiles may share its recording.
+    local wav_name="${vname}-ref.wav"
+    local target_json="$REPO_DIR/voices/${vname}.json" target_wav="$REPO_DIR/voices/${wav_name}"
+    local existing
+    for existing in "$target_json" "$target_wav"; do
+        if [ -e "$existing" ] || [ -L "$existing" ]; then
+            fail "You already have voices/$(basename "$existing"), and pull never replaces a local voice. Nothing was changed."
+        fi
+    done
 
-    # Download reference WAV
+    # Build both files in a staging directory, so a failed download leaves nothing behind.
+    local staging
+    staging=$(mktemp -d "$REPO_DIR/voices/.pull.XXXXXX") || fail "Could not write to voices/"
     local wav_status
-    wav_status=$(curl -s -w "%{http_code}" --max-time 60 \
-        -H "Authorization: Bearer $CLOUD_API_KEY" \
-        "${CLOUD_URL}/v1/voices/${voice_id}/audio" \
-        -o "$target_wav" 2>/dev/null)
-    if [ "$wav_status" != "200" ]; then
-        rm -f "$target_wav"
-        fail "Could not download audio for ${voice_id} (HTTP ${wav_status})"
+    if ! wav_status=$(curl -s -w "%{http_code}" --max-time 60 \
+            -H "Authorization: Bearer $CLOUD_API_KEY" \
+            "${CLOUD_URL}/v1/voices/${voice_id}/audio" \
+            -o "$staging/ref.wav" 2>/dev/null) \
+        || [ "$wav_status" != "200" ] || ! wav_complete "$staging/ref.wav"; then
+        rm -f "$staging/ref.wav"; rmdir "$staging"
+        fail "Could not download a complete WAV recording for ${voice_id} (HTTP ${wav_status})"
     fi
 
     # Write local JSON profile (pass data via env to avoid quoting issues)
-    META_BODY="$meta_body" VOICE_ID="$voice_id" TARGET="$target_json" VNAME="$vname" python3 -c "
+    if ! META_BODY="$meta_body" VOICE_ID="$voice_id" TARGET="$staging/voice.json" VNAME="$vname" WAV_NAME="$wav_name" python3 -c "
 import json, os
 meta = json.loads(os.environ['META_BODY'])
 vname = os.environ['VNAME']
 profile = {
     'name': vname,
-    'reference_audio': f'{vname}-ref.wav',
+    'reference_audio': os.environ['WAV_NAME'],
     'reference_text': meta.get('ref_text') or '',
     'backend': meta.get('backend', 'qwen3-0.6b'),
     'cloud_voice_id': os.environ['VOICE_ID'],
@@ -1369,17 +1391,30 @@ if meta.get('family'):
 with open(os.environ['TARGET'], 'w') as f:
     json.dump(profile, f, indent=2)
     f.write('\n')
-"
+" || ! mv -f "$staging/ref.wav" "$target_wav" || ! mv -f "$staging/voice.json" "$target_json"; then
+        rm -f "$staging/ref.wav" "$staging/voice.json" "$target_wav"; rmdir "$staging"
+        fail "Could not save ${vname} to voices/"
+    fi
+    rmdir "$staging"
 
     local vbackend
     vbackend=$(python3 -c "import json,sys; print(json.loads(sys.argv[1]).get('backend','?'))" "$meta_body" 2>/dev/null)
     ok "Pulled ${CYAN}${vname}${NC}  ${DIM}${vbackend}${NC}"
 
     # Reload server if it's running
-    if health_check 2>/dev/null; then
+    if ! python3 -c "import json,sys; sys.exit(not json.loads(sys.argv[1]).get('ref_text'))" "$meta_body"; then
+        warn "This voice has no transcript, so the local server will skip it. Add reference_text to voices/${vname}.json"
+    elif health_check 2>/dev/null; then
         info "Reloading server..."
-        curl -s -X POST "http://localhost:${PORT}/reload" >/dev/null 2>&1 \
-            && ok "Server reloaded — ${vname} is ready"
+        if curl -s -X POST "http://localhost:${PORT}/reload" 2>/dev/null \
+            | VNAME="$vname" python3 -c "
+import json, os, sys
+sys.exit(os.environ['VNAME'] not in json.load(sys.stdin).get('reloaded', []))
+" 2>/dev/null; then
+            ok "Server reloaded — ${vname} is ready"
+        else
+            warn "Voice saved, but the running server did not load it. See: ${CYAN}afterwords logs${NC}"
+        fi
     else
         info "Server not running — voice available after next start"
     fi
@@ -1565,7 +1600,7 @@ cmd_help() {
     echo -e "    ${CYAN}audit${NC}              Voice profile drift check (--archive for TTS archive pairs)"
     echo
     echo -e "  ${BOLD}Cloud${NC}"
-    echo -e "    ${CYAN}push NAME${NC}         Push a voice (+ family variants) to the cloud"
+    echo -e "    ${CYAN}push NAME${NC}         Push a voice to the cloud"
     echo -e "    ${CYAN}pull ID${NC}           Pull a cloud voice to local voices/"
     echo -e "    ${CYAN}setup-cloud${NC}       Configure API key and cloud URL"
     echo

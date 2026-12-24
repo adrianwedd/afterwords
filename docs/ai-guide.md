@@ -58,9 +58,10 @@ afterwords clone <url> <name> [start_s] [--yes] [--quick]
 ### Cloud commands
 ```
 afterwords setup-cloud     Configure API key and cloud URL
-afterwords push <name>     Push a voice (+ family variants) to the cloud
+afterwords push <name>     Push a voice to the cloud
 afterwords pull <id>       Pull a cloud voice to local voices/
 ```
+`push` asks the user to confirm they have permission to use and upload the voice. Agents must not answer for them. Without a yes, nothing is uploaded. `pull` never replaces a local voice: if the name is taken, it stops.
 
 ### Update
 ```
