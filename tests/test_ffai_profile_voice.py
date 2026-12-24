@@ -157,6 +157,7 @@ def _env(parts: dict, bindir: Path, log: Path) -> dict:
     env["HERMES_SESSION_PLATFORM"] = "cli"
     env["HERMES_SESSION_SOURCE"] = "cli"
     env["AW_TEST_LOG"] = str(log)
+    env["AFTERWORDS_HOOK_FOREGROUND"] = "1"  # assert on requests after exit
     for key in ("AFTERWORDS_REPO", "AFTERWORDS_VOICE", "_HERMES_GATEWAY"):
         env.pop(key, None)
     return env
@@ -311,6 +312,7 @@ def test_concurrent_named_agents_do_not_contaminate_each_other(tmp_path):
     env["HOME"] = str(home)
     env["HERMES_SESSION_PLATFORM"] = "cli"
     env["HERMES_SESSION_SOURCE"] = "cli"
+    env["AFTERWORDS_HOOK_FOREGROUND"] = "1"
     for key in ("AFTERWORDS_REPO", "AFTERWORDS_VOICE", "_HERMES_GATEWAY"):
         env.pop(key, None)
 

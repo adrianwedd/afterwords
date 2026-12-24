@@ -91,6 +91,7 @@ def hook_env(tmp_path):
     env["STUB_LOG"] = str(log)
     env["AFTERWORDS_REPO"] = str(REPO)
     env["_TEST_HOOK"] = str(hook)
+    env["AFTERWORDS_HOOK_FOREGROUND"] = "1"
 
     yield env, log, workdir
 
@@ -250,3 +251,86 @@ def test_cli_scope_speaks_explicit_desktop_platform(hook_env, gateway_marker):
     assert synth_calls(log), "explicit desktop turns must reach synthesis"
     assert any(line.startswith("afplay ") for line in log.read_text().splitlines())
     assert not any(line.startswith("hermes send ") for line in log.read_text().splitlines())
+
+
+SLOW_AFPLAY_STUB = """#!/usr/bin/env bash
+sleep 3
+printf 'afplay %s\\n' "$*" >> "$STUB_LOG"
+"""
+
+BIG_WAV_CURL_STUB = """#!/usr/bin/env bash
+printf 'curl %s\\n' "$*" >> "$STUB_LOG"
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+[ -n "$out" ] && head -c 4096 /dev/zero > "$out"
+exit 0
+"""
+
+
+def test_cli_hook_returns_before_playback_finishes(hook_env, tmp_path):
+    """Hermes awaits the hook on piped stdio; playback must not hold the turn."""
+    env, log, workdir = hook_env
+    env.pop("AFTERWORDS_HOOK_FOREGROUND", None)
+    env["AFTERWORDS_SHELL_SCOPE"] = "cli"
+    bindir = Path(env["PATH"].split(":", 1)[0])
+    (bindir / "afplay").write_text(SLOW_AFPLAY_STUB)
+    (bindir / "curl").write_text(BIG_WAV_CURL_STUB)
+
+    start = time.monotonic()
+    result = run_hook(env, workdir, "One short sentence to speak.", platform="cli")
+    elapsed = time.monotonic() - start
+    assert result.returncode == 0, result.stderr
+    assert elapsed < 2.5, f"hook blocked for {elapsed:.1f}s on playback"
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if log.exists() and "afplay " in log.read_text():
+            break
+        time.sleep(0.2)
+    assert "afplay " in log.read_text(), "detached pipeline never played"
+
+
+def test_detached_playback_holds_the_lock_with_a_live_owner(hook_env, tmp_path):
+    """A dead owner looks stale, so another agent would take the lock and talk over Hermes."""
+    env, log, workdir = hook_env
+    env.pop("AFTERWORDS_HOOK_FOREGROUND", None)
+    env["AFTERWORDS_SHELL_SCOPE"] = "cli"
+    pid_file, lock = tmp_path / "afterwords-play.pid", tmp_path / "afterwords-play.lock"
+    bindir = Path(env["PATH"].split(":", 1)[0])
+    (bindir / "afplay").write_text(SLOW_AFPLAY_STUB)
+    (bindir / "curl").write_text(BIG_WAV_CURL_STUB)
+
+    result = run_hook(env, workdir, "One short sentence to speak.", platform="cli")
+    assert result.returncode == 0, result.stderr
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not (pid_file.exists() and pid_file.read_text().strip()):
+        time.sleep(0.05)
+    os.kill(int(pid_file.read_text().split()[0]), 0)  # raises if the owner is gone
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and lock.exists():
+        time.sleep(0.1)
+    assert not lock.exists() and not pid_file.exists(), "lock kept after playback"
+    assert "afplay " in log.read_text()
+
+
+def test_rapid_replies_are_all_spoken_in_order(hook_env):
+    """A follow-up sent during a long answer waits its turn instead of racing for the lock."""
+    env, log, workdir = hook_env
+    env.pop("AFTERWORDS_HOOK_FOREGROUND", None)
+    env["AFTERWORDS_SHELL_SCOPE"] = "cli"
+    bindir = Path(env["PATH"].split(":", 1)[0])
+    (bindir / "afplay").write_text(SLOW_AFPLAY_STUB.replace("sleep 3", "sleep 1"))
+    (bindir / "curl").write_text(BIG_WAV_CURL_STUB)
+
+    words = ["alpha", "bravo", "charlie", "delta", "echo"]
+    for word in words:
+        assert run_hook(env, workdir, f"Reply {word}.", platform="cli").returncode == 0
+
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline and log.read_text().count("afplay ") < len(words):
+        time.sleep(0.1)
+    spoken = [w for line in synth_calls(log) for w in words if f"Reply {w}." in line]
+    assert spoken == words
+    assert log.read_text().count("afplay ") == len(words)

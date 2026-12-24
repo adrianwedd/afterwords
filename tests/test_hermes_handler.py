@@ -311,3 +311,89 @@ def test_task_local_hermes_profiles_keep_config_state_and_archive_scope_separate
         ("ffai-bill-potts", first / "state.db", "bill-potts", first),
         ("ffai-seven-of-nine", second / "state.db", "seven-of-nine", second),
     ]
+
+
+def _online_handler(monkeypatch):
+    mod = _load_handler()
+
+    class Reply:
+        status = 200
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_):
+            return False
+
+    class Session(Reply):
+        def get(self, *_args, **_kwargs):
+            return Reply()
+
+    monkeypatch.setattr(mod, "aiohttp", types.SimpleNamespace(
+        ClientSession=Session, ClientTimeout=lambda **_: None))
+    monkeypatch.setattr(mod, "resolve_voice", lambda _context: {
+        "silent": False, "voice": "worf", "profile": "default", "reason": ""})
+    return mod
+
+
+def test_reply_is_not_held_until_speech_finishes(monkeypatch):
+    """Hermes delivers the text only after this handler returns."""
+    mod = _online_handler(monkeypatch)
+    spoken = []
+
+    async def scenario():
+        finish = asyncio.Event()
+
+        async def speak(chunks, voice):
+            await finish.wait()
+            spoken.append((chunks, voice))
+
+        monkeypatch.setattr(mod, "_speak_chunked", speak)
+        await asyncio.wait_for(
+            mod.handle("agent:end", {"response": "Hello there.", "platform": "local"}), 2)
+        assert spoken == [], "returned only after speaking"
+        finish.set()
+        await asyncio.gather(*mod._SPEAK_TASKS)
+
+    asyncio.run(scenario())
+    assert spoken == [(["Hello there."], "worf")]
+
+
+def test_replies_are_spoken_one_at_a_time_in_order(monkeypatch):
+    mod = _online_handler(monkeypatch)
+    events = []
+
+    async def speak(chunks, _voice):
+        events.append(("start", chunks[0]))
+        await asyncio.sleep(0.02)
+        events.append(("end", chunks[0]))
+
+    monkeypatch.setattr(mod, "_speak_chunked", speak)
+    replies = ["First reply.", "Second reply.", "Third reply."]
+
+    async def scenario():
+        for reply in replies:
+            await mod.handle("agent:end", {"response": reply, "platform": "local"})
+        await asyncio.gather(*mod._SPEAK_TASKS)
+
+    asyncio.run(scenario())
+    assert events == [(step, reply) for reply in replies for step in ("start", "end")]
+
+
+def test_a_slow_speech_server_does_not_hold_the_reply(monkeypatch):
+    mod = _online_handler(monkeypatch)
+
+    async def scenario():
+        blocked = asyncio.Event()
+
+        class Stuck:
+            async def __aenter__(self):
+                await blocked.wait()
+            async def __aexit__(self, *_):
+                return False
+
+        monkeypatch.setattr(mod.aiohttp, "ClientSession", Stuck)
+        await asyncio.wait_for(
+            mod.handle("agent:end", {"response": "Hello there.", "platform": "local"}), 0.5)
+        for task in mod._SPEAK_TASKS:
+            task.cancel()
+
+    asyncio.run(scenario())

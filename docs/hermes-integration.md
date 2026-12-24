@@ -351,7 +351,7 @@ journal rather than freshly discovered archive bytes; choose
 | Native hook not updated | Restart gateway: `kill $(pgrep -f 'hermes.*gateway.*run')` then reconnect — hooks load at startup |
 | Audio plays but first chunk delayed | Old un-chunked hook — both `afterwords-post-llm.sh` and `handler.py` should split text into ~400-char chunks |
 | Shell hook blocked | `hermes hooks list` — should show `✓ allowed`. Set `hooks_auto_accept: true` |
-| Shell hook timeout | The shell hook plays audio synchronously (blocks until afplay finishes); long responses can exceed the configured 60s timeout — raise `timeout: 120` in config.yaml or use the command provider instead |
+| Speech runs in the background | Both hooks return before playback, so the reply text is not held back and long speech is not cut off by Hermes's hook timeout. Set `AFTERWORDS_HOOK_FOREGROUND=1` to make the shell hook wait, for debugging |
 | Server down silently | Both hooks exit silently when `/health` fails — check `afterwords status` |
 
 ## Paired Studio scopes
