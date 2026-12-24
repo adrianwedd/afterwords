@@ -1348,38 +1348,18 @@ cmd_pull() {
         .*|*/*|*[[:cntrl:]]*) fail "Unsafe voice name from the cloud: $(printf '%q' "$vname")" ;;
     esac
 
-    # Profiles can share a recording (picard and picard-qwen3-06b do). If another voice
-    # uses this one's, the pulled recording gets its own file and theirs is left alone.
-    local target_json="$REPO_DIR/voices/${vname}.json" wav_name
-    wav_name=$(VNAME="$vname" TARGET="$target_json" VOICES_DIR="$REPO_DIR/voices" python3 -c "
-import glob, itertools, json, os
-voices, vname = os.environ['VOICES_DIR'], os.environ['VNAME']
-used = set()
-for f in glob.glob(os.path.join(voices, '*.json')):
-    if os.path.basename(f).lower() == os.path.basename(os.environ['TARGET']).lower():
-        continue
-    try:
-        used.add(os.path.realpath(os.path.join(voices, json.load(open(f))['reference_audio'])).lower())
-    except Exception:
-        pass
-names = itertools.chain([f'{vname}-ref.wav', f'{vname}-cloud-ref.wav'],
-                        (f'{vname}-cloud{n}-ref.wav' for n in itertools.count(2)))
-print(next(n for n in names if os.path.realpath(os.path.join(voices, n)).lower() not in used))
-") || fail "Could not read the profiles in voices/"
-    local target_wav="$REPO_DIR/voices/${wav_name}"
+    # Never replace a local voice: the cloud does not store its source, start time or notes,
+    # and other profiles may share its recording.
+    local wav_name="${vname}-ref.wav"
+    local target_json="$REPO_DIR/voices/${vname}.json" target_wav="$REPO_DIR/voices/${wav_name}"
+    local existing
+    for existing in "$target_json" "$target_wav"; do
+        if [ -e "$existing" ] || [ -L "$existing" ]; then
+            fail "You already have voices/$(basename "$existing"), and pull never replaces a local voice. Nothing was changed."
+        fi
+    done
 
-    if [ -f "$target_json" ] || [ -f "$target_wav" ]; then
-        warn "This replaces your existing local voice: ${vname}"
-        [ "$wav_name" = "${vname}-ref.wav" ] \
-            || info "Other voices use ${vname}-ref.wav, so it is kept. The new recording is saved as ${wav_name}"
-        echo -en "  ${BOLD}Replace it? [y/N]${NC} "
-        local confirm=""
-        read -r confirm
-        echo
-        [[ "$confirm" =~ ^([Yy]|[Yy][Ee][Ss])$ ]] || fail "Cancelled. Nothing was changed."
-    fi
-
-    # Build both files in a staging directory, so a failure leaves the existing voice alone.
+    # Build both files in a staging directory, so a failed download leaves nothing behind.
     local staging
     staging=$(mktemp -d "$REPO_DIR/voices/.pull.XXXXXX") || fail "Could not write to voices/"
     local wav_status
@@ -1412,7 +1392,7 @@ with open(os.environ['TARGET'], 'w') as f:
     json.dump(profile, f, indent=2)
     f.write('\n')
 " || ! mv -f "$staging/ref.wav" "$target_wav" || ! mv -f "$staging/voice.json" "$target_json"; then
-        rm -f "$staging/ref.wav" "$staging/voice.json"; rmdir "$staging"
+        rm -f "$staging/ref.wav" "$staging/voice.json" "$target_wav"; rmdir "$staging"
         fail "Could not save ${vname} to voices/"
     fi
     rmdir "$staging"

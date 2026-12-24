@@ -206,6 +206,9 @@ def test_pull_writes_profile_from_metadata(cloud):
     profile = json.loads((cloud.voices / "picard.json").read_text())
     assert profile["reference_text"] == "Make it so."
     assert profile["cloud_voice_id"] == VOICE_ID
+    assert profile["reference_audio"] == "picard-ref.wav"
+    assert (cloud.voices / "picard-ref.wav").read_bytes() == CLOUD_WAV.encode("latin-1")
+    assert sorted(snapshot(cloud.voices)) == ["picard-ref.wav", "picard.json"]
 
 
 def test_voices_cloud_lists_cloud_voices(cloud):
@@ -251,27 +254,32 @@ def snapshot(voices: Path) -> dict[str, bytes]:
     (500, "", 0), (200, CLOUD_WAV, 18), (200, "<html>", 0),
     (200, "RIFFcloud", 0), (200, CLOUD_WAV[:-200], 0), (200, make_wav(0), 0),
 ], ids=["http-error", "cut-off", "not-a-wav", "riff-only", "truncated-audio", "no-audio"])
-def test_failed_pull_leaves_existing_voice_untouched(cloud, audio):
-    add_voice(cloud.voices, "picard")
+def test_failed_pull_leaves_nothing_behind(cloud, audio):
+    add_voice(cloud.voices, "other")
     before = snapshot(cloud.voices)
-    result, _ = cloud("pull", VOICE_ID, body=META, audio=audio, stdin="y\n")
+    result, _ = cloud("pull", VOICE_ID, body=META, audio=audio)
 
     assert result.returncode == 1
     assert snapshot(cloud.voices) == before
 
 
-@pytest.mark.parametrize("answer", ["", "n\n"], ids=["no-stdin", "no"])
-def test_pull_replaces_an_existing_voice_only_after_a_yes(cloud, answer):
-    add_voice(cloud.voices, "picard")
+@pytest.mark.parametrize("existing", ["voice", "recording-only", "profile-only", "shared-recording"])
+def test_pull_never_replaces_a_local_voice(cloud, existing):
+    """The cloud does not store a profile's source, start time or notes."""
+    add_voice(cloud.voices, "picard", source_url="https://example.invalid/v", notes="mine")
+    if existing == "recording-only":
+        (cloud.voices / "picard.json").unlink()
+    elif existing == "profile-only":
+        (cloud.voices / "picard-ref.wav").unlink()
+    elif existing == "shared-recording":
+        (cloud.voices / "picard.json").rename(cloud.voices / "picard-qwen3-06b.json")
     before = snapshot(cloud.voices)
-    result, _ = cloud("pull", VOICE_ID, body=META, stdin=answer)
-    assert result.returncode == 1
-    assert snapshot(cloud.voices) == before
+    result, calls = cloud("pull", VOICE_ID, body=META, stdin="y\n")
 
-    result, _ = cloud("pull", VOICE_ID, body=META, stdin="y\n")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (cloud.voices / "picard-ref.wav").read_bytes() == CLOUD_WAV.encode("latin-1")
-    assert sorted(snapshot(cloud.voices)) == ["picard-ref.wav", "picard.json"]
+    assert result.returncode == 1
+    assert "already have" in result.stdout
+    assert snapshot(cloud.voices) == before
+    assert len(calls) == 1  # looked up the name, downloaded nothing
 
 
 @pytest.mark.parametrize("name", ["../escape", "/abs", ".hidden", "two\nlines"])
@@ -417,22 +425,6 @@ def test_push_with_real_curl_sends_the_approved_recording(tmp_path, name):
         "ref_text": text, "family": "crew", "lang": "fr",
     }
     assert json.loads(profile.read_text())["cloud_voice_id"] == VOICE_ID
-
-
-def test_pull_leaves_a_recording_other_voices_use(cloud):
-    """picard and picard-qwen3-06b ship sharing picard-ref.wav."""
-    add_voice(cloud.voices, "picard")
-    add_voice(cloud.voices, "picard-qwen3-06b", reference_audio="picard-ref.wav")
-    before = snapshot(cloud.voices)
-    result, _ = cloud("pull", VOICE_ID, body=META, stdin="y\n")
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    after = snapshot(cloud.voices)
-    for kept in ("picard-ref.wav", "picard-qwen3-06b.json"):
-        assert after[kept] == before[kept]
-    recording = json.loads(after["picard.json"])["reference_audio"]
-    assert recording != "picard-ref.wav"
-    assert after[recording] == CLOUD_WAV.encode("latin-1")
 
 
 def test_pull_does_not_say_ready_without_a_transcript(cloud):
