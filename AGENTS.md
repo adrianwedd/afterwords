@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file provides guidance to Codex CLI and other AI coding agents when working with code in this repository.
+This file provides guidance to every AI coding agent, including Codex CLI and Claude Code, when working with code in this repository.
 
 ## Project Overview
 
@@ -56,6 +56,12 @@ pytest
 # Run a single test
 pytest tests/test_server.py::test_health_returns_ok
 
+# Optional MFCC cloning-fidelity test. It skips itself while the server is up, because
+# both would compete for the one Metal device. Stopping the live server needs the owner's OK.
+afterwords stop
+pytest -m integration tests/test_fidelity.py
+afterwords start
+
 # Reload voices without restarting (after editing voices/*.json or running clone-voice.sh)
 afterwords reload
 ```
@@ -68,7 +74,7 @@ Verify changes with `pytest` (no GPU required). Run a single test with `pytest t
 
 The authoritative configuration/prerequisite/acceptance matrix is [INTEGRATIONS.md](INTEGRATIONS.md).
 
-The server (server.py) and voice cloning (clone-voice.sh) are fully independent of Claude Code. The Claude Code integration is an optional layer installed by `setup.sh --integrations` when Claude Code is detected. Six agent integrations share the same play-lock infrastructure.
+The server (server.py) and voice cloning (clone-voice.sh) are fully independent of Claude Code. The Claude Code integration is an optional layer installed by `setup.sh --integrations` when Claude Code is detected. Seven agent integrations share the same play-lock infrastructure.
 
 1. **server.py** — FastAPI/Uvicorn TTS server on `localhost:7860`. Registers backends via `backends.register_all()` and loads only Qwen 0.6B by default at startup, serializes all synthesis through `_synth_lock` (MLX Metal is not thread-safe across backends). Voice profiles pin to a backend via the `backend` JSON field; dispatch is `backend = backends.get(profile.backend); backend.synthesize(text, profile.prepared, lang)`. Voices are auto-discovered JSON profiles from `voices/`. Endpoints: `GET /health` (always; exposes `loaded_backends[*].supported_langs`), `GET /synthesize?text=...&voice=...&lang=en` (always), and `--allow-clone`-gated: `POST /synthesize` (JSON body), `POST /clone` (multipart upload), `DELETE /session/{id}`. Lang validation is per-backend; an unsupported lang raises `ValueError` mapped to HTTP 400 with `voice_backend` and `supported_langs`. Voice profiles can declare an optional `family` field; if a voice's backend doesn't support the requested lang, the server auto-routes to a same-family voice on a backend that does (lookup under `_model_lock`). Lock-acquisition order is invariant: `_synth_lock` → `_model_lock`.
 
@@ -78,7 +84,7 @@ The server (server.py) and voice cloning (clone-voice.sh) are fully independent 
 
 4. **AGy (Antigravity CLI) hook** — `setup.sh --integrations` merges the managed runtime hook into `~/.gemini/config/hooks.json` under `"afterwords-tts"`, preserving unrelated hooks. It derives stable identity from the final transcript record and archives through the shared queue under `~/.claude/tts-archive/`.
 
-5. **Gemini CLI hook** (`~/.claude/hooks/gemini-tts-hook.sh`, optional) — Gemini's `AfterAgent` payload uses `.prompt_response` rather than `.last_assistant_message`; this adapter normalises it and re-emits in Claude queue format so `tts-worker.sh` drains both sources without modification. Wire-up: manually merge the snippet printed by `setup.sh --integrations` into `~/.gemini/settings.json`; setup installs the adapter but does not modify Gemini settings. Uses `gemini` as the agent key.
+5. **Gemini CLI hook** (`~/.claude/hooks/gemini-tts-hook.sh`, optional) — Gemini's `AfterAgent` payload uses `.prompt_response` rather than `.last_assistant_message`; this adapter normalises it and writes to the legacy queue `/tmp/claude-tts-queue/`, drained by `~/.claude/hooks/tts-worker.sh`. Only Gemini CLI and Cursor use that queue and worker; Claude Code uses the managed runtime (item 2). Wire-up: manually merge the snippet printed by `setup.sh --integrations` into `~/.gemini/settings.json`; setup installs the adapter but does not modify Gemini settings. Uses `gemini` as the agent key.
 
 6. **OpenCode v2 watcher** — setup installs its login watcher when OpenCode is detected. It waits for completed assistant rows and uses the stable OpenCode message ID as the durable queue key; archives go under `~/.opencode/tts-archive/`.
 
@@ -86,20 +92,20 @@ The server (server.py) and voice cloning (clone-voice.sh) are fully independent 
    ```json
    {"version":1,"hooks":{"afterAgentResponse":[{"command":"bash ~/.claude/hooks/cursor-tts-hook.sh","type":"command","timeout":10,"failClosed":false}]}}
    ```
-   Uses `cursor` as the agent key. `bash setup.sh --integrations` installs it when Cursor is detected.
+   Uses the same legacy queue and worker as Gemini CLI, and `cursor` as the agent key. `bash setup.sh --integrations` installs it when Cursor is detected.
 
 8. **Hermes Agent TTS** (`~/.hermes/hooks/afterwords-tts/` + `scripts/`) — separate setup; not changed by the coding-agent installer. Keep the live gateway untouched unless explicitly requested. (a) Shell hook (`afterwords-post-llm.sh`) fires on `post_llm_call`, strips markdown, chunks text (~400-char sentence boundaries), pipelines synthesis+playback, archives MP3+txt to `~/.hermes/tts-archive/`. (b) Native Python hook (`handler.py`) fires on `agent:end`, acquires the shared play lock, runs cancellable async `afplay`, and publishes its text completion sidecar only after every requested chunk has a valid archived MP3. Partial chunks remain forensic evidence without a completion sidecar and are not feed-eligible. (c) Command provider (`afterwords-tts-command.sh`) synthesizes the real output artifact synchronously. Complete chunk delivery returns zero; partial output is preserved with a nonzero exit; total failure removes the output.
 
-8. **Voice profiles** (`voices/`) — Each voice is a `{name}-ref.wav` (15s reference clip, ~700KB) + `{name}.json` (metadata with transcript). Created by `clone-voice.sh` which downloads from YouTube, extracts a segment, denoises with noisereduce, and transcribes with faster-whisper.
+9. **Voice profiles** (`voices/`) — Each voice is a `{name}-ref.wav` (15s reference clip, ~700KB) + `{name}.json` (metadata with transcript). Created by `clone-voice.sh` which downloads from YouTube, extracts a segment, denoises with noisereduce, and transcribes with faster-whisper.
 
 **Splicing references for difficult voices:** When no single 15s window contains a clean solo vocal (background music, multiple speakers, crowd noise), do NOT blindly extract the longest segment or use `clone-voice.sh` in non-interactive batch mode. The correct approach is: (1) download the full clip as WAV, (2) run faster-whisper across the whole file to get timestamped segments, (3) use a spectral mid/high-ratio heuristic to flag music-contaminated windows (ratio < ~4.0 indicates music), (4) extract only the clean solo-speaker windows (manually verifying transcripts to exclude multiple actors), apply noisereduce per chunk, add 30ms fades, concatenate with 150ms silence gaps, (5) write the spliced WAV directly to `voices/{name}-ref.wav`, (6) set `reference_text` to only the words in the spliced audio. The `segment_start_s` field in the JSON should reflect the earliest source segment used.
 
 > [!TIP]
 > **Agent Splicing Tool:** Agents should use `python scripts/splice-voice.py --wav <file> --voice <name> --match "<unique substring>" --reject-music` to automate this workflow. The script runs whisper, keeps segments containing the literal `--match` substring, applies the spectral heuristic, performs noise reduction and fading, and updates every JSON profile whose `reference_audio` points at `{name}-ref.wav` (the profiles must exist first; overwriting a git-tracked reference requires `--force`). It cannot verify speakers — review the printed `[KEPT]` transcript lines to confirm they are all the target actor. When downloading source audio, prefer highly targeted YouTube queries (e.g., `"Character Name specific quote"`) over generic character names to avoid multi-actor scenes.
 
-9. **Claude Code skill** (`skill/`) — A SKILL.md that enables natural-language TTS commands ("say this in picard's voice", "list voices", "set project voice"). Includes `scripts/speak.sh` helper for synthesis + playback.
+10. **Claude Code skill** (`skill/`) — A SKILL.md that enables natural-language TTS commands ("say this in picard's voice", "list voices", "set project voice"). Includes `scripts/speak.sh` helper for synthesis + playback.
 
-**Play lock convention:** All six agent integrations (Claude Code, Codex, AGy, Gemini CLI, Cursor, Hermes) share `/tmp/afterwords-play.lock` (mkdir for atomicity) and `/tmp/afterwords-play.pid` (a separate PID file, not inside the lock dir). Each worker acquires the lock before playing audio and releases after. Stale lock detection: if the PID file is empty (TOCTOU window between mkdir and PID write), implementations do a 50ms recheck before clearing — this mitigates but does not fully eliminate the TOCTOU window. The PID file must be at `/tmp/afterwords-play.pid`, NOT inside the lock directory. To clear a stuck lock: `rm -rf /tmp/afterwords-play.lock /tmp/afterwords-play.pid`.
+**Play lock convention:** All seven agent integrations (Claude Code, Codex, AGy, Gemini CLI, OpenCode, Cursor, Hermes) share `/tmp/afterwords-play.lock` (mkdir for atomicity) and `/tmp/afterwords-play.pid` (a separate PID file, not inside the lock dir). Each worker acquires the lock before playing audio and releases after. Stale lock detection: if the PID file is empty (TOCTOU window between mkdir and PID write), implementations do a 50ms recheck before clearing — this mitigates but does not fully eliminate the TOCTOU window. The PID file must be at `/tmp/afterwords-play.pid`, NOT inside the lock directory. To clear a stuck lock: `rm -rf /tmp/afterwords-play.lock /tmp/afterwords-play.pid`.
 
 **Mute convention:** `afterwords mute` toggles `/tmp/afterwords-muted`. Every **automatic** agent-response playback path guards `afplay` on this flag (`[ -f "$MUTE_FILE" ] || afplay …` in shell; `if not Path("/tmp/afterwords-muted").exists():` in `handler.py`) so muting silences the Mac while synthesis + archiving + feed delivery (Discord/Telegram) continue unaffected. Mute is intentionally scoped to the per-turn agent voice: **foreground, user-initiated** playback is exempt and still plays — `afterwords voices --demo`, the post-clone preview in `clone-voice.sh`, and the "say X in Y's voice" skill (`skill/scripts/speak.sh`) — because invoking them is an explicit request to hear audio. `tests/test_mute_guard.py` enforces this: it discovers every `afplay` site (no hand-maintained allowlist) and fails on a new unguarded one unless it is added to the test's `EXEMPT` set with a rationale.
 
@@ -108,8 +114,10 @@ The server (server.py) and voice cloning (clone-voice.sh) are fully independent 
 | Key | Integration |
 |-----|-------------|
 | `default` | Fallback for all agents |
+| `claude` | Claude Code main conversation (no `agent_type`); falls back to `default` |
 | subagent type (e.g. `feature-dev:code-architect`) | Claude Code — reads `agent_type` from Stop event; built-in types (Explore, Plan, general-purpose) are silently skipped |
 | `codex` | Codex CLI watcher |
+| `opencode` | OpenCode watcher |
 | `agy` | Antigravity CLI |
 | `gemini` | Gemini CLI |
 | `cursor` | Cursor IDE |
@@ -136,7 +144,7 @@ Registry at `backends/__init__.py`; one Python file per backend implementing the
 | `qwen3-0.6b` | 0.6B | 24 kHz | REQUIRED |
 | `qwen3-1.7b` | 1.7B | 24 kHz | REQUIRED |
 
-Cloning fidelity (verified 2026-05-16 listen-test): Qwen3 0.6B is the primary endorsed cloning path; 1.7B adds fidelity at the cost of ~2 GB extra RAM. Chatterbox + VoxCPM failed listen-tests and were removed in commit f03e826. The registry still exposes 15 other backends for experimentation (voxtral, openvoice-v2, f5-tts, cosyvoice2, gpt-sovits, xtts-v2, indextts-2, neutts-air, spark-tts, dia2, yourtts, firered-tts-2, sv2tts, mockingbird, soprotts); consult the README backend-status table for current verification state.
+Cloning fidelity (verified 2026-05-16 listen-test): Qwen3 0.6B is the primary endorsed cloning path; 1.7B adds fidelity at the cost of ~2 GB extra RAM. Chatterbox + VoxCPM failed listen-tests and were removed in commit f03e826. The registry still exposes 16 other backends for experimentation (fish-drama3, voxtral, openvoice-v2, f5-tts, cosyvoice2, gpt-sovits, xtts-v2, indextts-2, neutts-air, spark-tts, dia2, yourtts, firered-tts-2, sv2tts, mockingbird, soprotts); consult the README backend-status table for current verification state.
 
 Each backend declares `supported_langs: tuple[str, ...]` for the BCP-47 codes it accepts. `Backend.synthesize` takes a required `lang: str` parameter and raises `ValueError` for unsupported codes — the server maps that to HTTP 400 with `voice_backend` + `supported_langs` in the body.
 
@@ -155,7 +163,7 @@ The default loopback installer enables gallery reload with `--allow-reload`, ind
 2. **Atomic abort** — if any profiles fail to build (errors collected across all profiles), delete every tracked temp file and return 500 with errors[]. VOICES is unchanged.
 3. **Add-only commit** under `_model_lock`: `VOICES[name] = profile` for each successful build. Voices whose JSON disappeared from disk are NOT removed (use `DELETE /session/{id}` or restart).
 
-`POST /reload?prune=true` (CLI: `afterwords reload --prune`) additionally evicts **gallery voices whose JSON has been deleted from disk**. Prune is scoped to file-originated voices — a voice is prunable iff `VoiceProfile.session_id is None` (every git-tracked gallery JSON omits `session_id`; `/clone` always sets it). Session-cloned voices are never pruned; remove them with `DELETE /session/{id}`. The response includes `removed[]`. Default (`prune=false`) is unchanged add-only behavior.
+`POST /reload?prune=true` (CLI: `afterwords reload --prune`) additionally evicts **gallery voices whose JSON has been deleted from disk**. Prune is scoped to file-originated voices — a voice is prunable iff `VoiceProfile.session_id is None` (every git-tracked gallery JSON omits `session_id`; `/clone` always sets it). Session-cloned voices are never pruned; remove them with `DELETE /session/{id}`. A JSON file that is present but unreadable still counts as on disk, so its voice is kept. The response includes `removed[]`. Default (`prune=false`) is unchanged add-only behavior.
 
 CLI: `afterwords reload` curls the endpoint and pretty-prints the response.
 

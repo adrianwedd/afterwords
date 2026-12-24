@@ -85,3 +85,17 @@ def test_word_split_preserves_all_words():
     chunks = _run_chunk(long_sentence)
     rejoined = " ".join(chunks)
     assert rejoined == long_sentence
+
+
+def test_does_not_split_after_page_or_latin_abbreviation():
+    # "S373 PDF p." / "83: ..." was split into two requests, so the second clip
+    # began on an orphaned number that the model swallowed.
+    from chunks import chunk_text
+    text = "See S373 PDF p. 83 for the target. Compare e.g. the 2026 budget vs. the 2025 one. Done."
+    assert chunk_text(text, max_chars=40) == [
+        "See S373 PDF p. 83 for the target.",
+        "Compare e.g. the 2026 budget vs. the",
+        "2025 one. Done.",
+    ]
+    for chunk in chunk_text("Source pp. 5, 6. Next sentence here.", max_chars=20):
+        assert not chunk.endswith("pp.")

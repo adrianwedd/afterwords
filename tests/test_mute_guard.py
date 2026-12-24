@@ -32,7 +32,7 @@ MUTE_FILE_PATH = "/tmp/afterwords-muted"
 # `afterwords voices --demo`, previews a freshly cloned voice, or invokes the
 # "say this in X's voice" skill, they have explicitly asked to hear audio — mute
 # (which silences the per-turn agent voice) should not swallow it. This is the
-# documented scope of mute (CLAUDE.md → "Play lock convention / mute"). A *new*
+# documented scope of mute (AGENTS.md → "Mute convention"). A *new*
 # worker file is never silently exempt: it must guard its afplay or be added
 # here with a rationale, or the test below fails.
 EXEMPT = {

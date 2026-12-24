@@ -27,6 +27,34 @@ _MODEL_REVISIONS = {
 }
 
 
+# --- Runaway-generation guard ------------------------------------------------
+# Qwen3 occasionally never samples its end-of-speech token. mlx-audio's ICL path
+# (qwen3_tts._generate_icl) then runs to its cap of max(75, 6 x text tokens)
+# codec frames, bounded by generate_audio's max_tokens, and the clip is a word
+# loop or dead air. A clip that is exactly cap-length is therefore a failed
+# sample, not speech: re-sample it. The constants mirror the pinned mlx-audio;
+# if the library's formula changes the guard simply stops firing.
+_CODEC_FRAMES_PER_SECOND = 12.5
+_MAX_CODEC_FRAMES = 1200
+_MIN_CODEC_FRAMES = 75
+_CODEC_FRAMES_PER_TEXT_TOKEN = 6
+_RUNAWAY_TOLERANCE_S = 0.1
+_SYNTH_ATTEMPTS = 3
+
+
+def _runaway_cap_seconds(model: object, text: str) -> float | None:
+    """Length of a clip that ran to mlx-audio's cap, or None if unknowable."""
+    tokenizer = getattr(model, "tokenizer", None)
+    if tokenizer is None:
+        return None
+    try:
+        text_tokens = len(tokenizer.encode(text))
+    except Exception:  # an unknown tokenizer must never break synthesis
+        return None
+    frames = min(_MAX_CODEC_FRAMES, max(_MIN_CODEC_FRAMES, text_tokens * _CODEC_FRAMES_PER_TEXT_TOKEN))
+    return frames / _CODEC_FRAMES_PER_SECOND
+
+
 class Qwen3Backend(BackendBase):
     display_name_template = "Qwen3-TTS {size}"
     sample_rate = 24000
@@ -104,7 +132,6 @@ class Qwen3Backend(BackendBase):
             raise ValueError(
                 f"qwen3 does not support lang={lang!r}; supported: {self.supported_langs}"
             )
-        from mlx_audio.tts.generate import generate_audio
         with tempfile.TemporaryDirectory() as tmpdir:
             # Use buffered bytes from prepare_voice() to avoid reading the original
             # file at synthesis time (guards against DELETE /session TOCTOU race).
@@ -114,33 +141,59 @@ class Qwen3Backend(BackendBase):
                     fh.write(prepared.data)
             else:
                 ref_path = prepared.ref_audio_path
-            generate_audio(
-                text=text,
-                model=self._model,
-                ref_audio=ref_path,
-                ref_text=prepared.ref_text,
-                lang_code=lang,
-                output_path=tmpdir,
-                file_prefix="out",
-                verbose=False,
-            )
-            wavs = sorted(glob.glob(os.path.join(tmpdir, "out_*.wav")))
-            if not wavs:
-                raise RuntimeError("Qwen3 produced no output")
-            # Long inputs are split by generate_audio into out_0000.wav,
-            # out_0001.wav, …; concatenate so the caller gets full audio.
-            arrays = []
-            sr = None
-            for w in wavs:
-                d, s = sf.read(w)
-                if sr is None:
-                    sr = s
-                elif s != sr:
-                    raise RuntimeError(
-                        f"Qwen3 produced mismatched sample rates: {sr} vs {s}"
-                    )
-                arrays.append(d)
-            if len(arrays) > 1:
-                log.info("qwen3: concatenated %d segments", len(arrays))
-            data = arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+            cap_s = _runaway_cap_seconds(self._model, text)
+            for attempt in range(1, _SYNTH_ATTEMPTS + 1):
+                out_dir = os.path.join(tmpdir, f"attempt-{attempt}")
+                os.makedirs(out_dir)
+                data, sr, segments = self._generate_once(text, ref_path, prepared.ref_text, lang, out_dir)
+                seconds = len(data) / sr
+                # Only a single-segment clip can be compared with the per-request cap.
+                runaway = (
+                    cap_s is not None and segments == 1
+                    and seconds >= cap_s - _RUNAWAY_TOLERANCE_S
+                )
+                if not runaway:
+                    break
+                log.warning(
+                    "qwen3: runaway generation (%.2fs clip hit the %.2fs cap, no end-of-speech) "
+                    "on attempt %d/%d for %d chars",
+                    seconds, cap_s, attempt, _SYNTH_ATTEMPTS, len(text),
+                )
             return np.asarray(data, dtype=np.float32), sr
+
+    def _generate_once(
+        self, text: str, ref_path: str, ref_text: str | None, lang: str, out_dir: str,
+    ) -> tuple[np.ndarray, int, int]:
+        """One sampling pass. Returns (audio, sample_rate, segment_count)."""
+        from mlx_audio.tts.generate import generate_audio
+        generate_audio(
+            text=text,
+            model=self._model,
+            ref_audio=ref_path,
+            ref_text=ref_text,
+            lang_code=lang,
+            output_path=out_dir,
+            file_prefix="out",
+            verbose=False,
+            max_tokens=_MAX_CODEC_FRAMES,
+        )
+        wavs = sorted(glob.glob(os.path.join(out_dir, "out_*.wav")))
+        if not wavs:
+            raise RuntimeError("Qwen3 produced no output")
+        # Long inputs are split by generate_audio into out_0000.wav,
+        # out_0001.wav, …; concatenate so the caller gets full audio.
+        arrays = []
+        sr = None
+        for w in wavs:
+            d, s = sf.read(w)
+            if sr is None:
+                sr = s
+            elif s != sr:
+                raise RuntimeError(
+                    f"Qwen3 produced mismatched sample rates: {sr} vs {s}"
+                )
+            arrays.append(d)
+        if len(arrays) > 1:
+            log.info("qwen3: concatenated %d segments", len(arrays))
+        data = arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+        return data, sr, len(arrays)

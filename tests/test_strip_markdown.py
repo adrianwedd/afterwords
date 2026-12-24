@@ -97,7 +97,8 @@ def test_urls_are_dropped():
 def test_file_path_keeps_basename():
     result = strip_markdown("Updated /Users/chris/local/dev/afterwords/server.py today.")
     assert "/Users/" not in result
-    assert "server.py" in result
+    # The extension is spoken ("server.py" was misread as "server pie").
+    assert "server dot py" in result
 
 
 def test_snake_case_spoken_as_words():
@@ -255,3 +256,120 @@ def test_url_strip_keeps_sentence_punctuation():
     # sentence-final punctuation survives so downstream chunking still splits
     # the orphaned comma is tidied by the whitespace collapse, not left dangling
     assert strip_markdown("Check https://a.io/x, then go.") == "Check, then go."
+
+
+# --- Speech normalisation -------------------------------------------------
+# Regressions from the 2026-12-24 glitch investigation: Qwen3 stalls, loops or
+# drops words on text it cannot pronounce. Each case below is a string that
+# measurably broke synthesis (controlled A/B, fixed seeds) and its repaired form.
+
+def test_thousands_separator_is_not_split():
+    # The comma-spacing rule used to emit "$2, 994 million", which sent the
+    # model into a repeat loop and 14 s of dead air.
+    result = strip_markdown("Borrowing was $2,994 million, then $2,895 million.")
+    assert "$2,994 million" in result
+    assert "$2,895 million" in result
+    assert "2, 994" not in result
+
+
+def test_list_commas_still_get_a_space():
+    assert strip_markdown("one,two , three") == "one, two, three"
+    assert strip_markdown("pages 5,6 and 7") == "pages 5, 6 and 7"
+
+
+def test_numeric_range_dash_reads_as_to():
+    assert strip_markdown("for 10–15 attempts") == "for 10 to 15 attempts"
+    assert strip_markdown("the 2029–30 budget") == "the 2029 to 30 budget"
+    # A dash between words is still a pause.
+    assert "galadriel, ethereal" in strip_markdown("galadriel — ethereal")
+
+
+def test_full_commit_hash_is_shortened_and_spelled():
+    result = strip_markdown("HEAD at start: 6ff110d7d9a80d6db2c10f33890f8dc45648a888 on main.")
+    assert "6ff110d7d9a8" not in result
+    assert "HEAD at start: 6 F F 1 1 0 D on main." == result
+
+
+def test_short_commit_hash_is_spelled():
+    assert strip_markdown("Commit bc1ec0b on main") == "Commit B C 1 E C 0 B on main"
+
+
+def test_plain_numbers_and_words_are_not_treated_as_hashes():
+    text = "Pexels smoke test 4742296 was defaced in the decade after 2026."
+    assert strip_markdown(text) == text
+
+
+def test_opaque_id_dropped_from_identifier():
+    result = strip_markdown("Downloaded 100_shot_challenge_M9jNYx_a0rA.mp4 today.")
+    assert "M9jNYx" not in result and "a0rA" not in result
+    assert result == "Downloaded 100 shot challenge dot mp4 today."
+
+
+def test_standalone_opaque_id_dropped():
+    result = strip_markdown("using item tucuyb7go2ghfibpt55rlkzjgi (basketball key) now")
+    assert "tucuyb7" not in result
+    assert result == "using item (basketball key) now"
+    assert "yumzneio2vh3" not in strip_markdown("remote file files/yumzneio2vh3 deleted")
+
+
+def test_opaque_id_leaves_no_empty_brackets():
+    result = strip_markdown("100 Shot Challenge (M9jNYx_a0rA, 1:44): downloaded.")
+    assert result == "100 Shot Challenge (1:44): downloaded."
+
+
+def test_ordinary_alphanumerics_survive():
+    for word in ("v2", "720p", "k8s", "i18n", "e2e", "mp4", "S359", "3PT",
+                 "gemini-helium", "Qwen3", "utf8", "sha256", "python3", "x86"):
+        assert strip_markdown(f"about {word} here") == f"about {word} here"
+
+
+def test_upper_and_digit_snake_case_spoken_as_words():
+    assert strip_markdown("export GEMINI_API_KEY first") == "export GEMINI API KEY first"
+    assert strip_markdown("the __pycache__ dir") == "the pycache dir"
+
+
+def test_code_file_extension_is_spoken():
+    assert strip_markdown("run analyze_basketball.py now") == "run analyze basketball dot py now"
+    assert strip_markdown("see history.html and shots.json.") == "see history dot html and shots dot json."
+    # Not a file extension: decimals, versions, abbreviations, sentence ends.
+    assert strip_markdown("version 2.0 costs $1.5, e.g. this. Go on.") == "version 2.0 costs $1.5, e.g. this. Go on."
+
+
+def test_dotfile_is_spoken():
+    assert strip_markdown("Added .gitignore and .env files") == "Added dot gitignore and dot env files"
+
+
+def test_hash_prefix_selector_drops_the_hash_sign():
+    assert strip_markdown("#toggleArcs is unchecked") == "toggleArcs is unchecked"
+
+
+def test_compound_duration_is_spoken():
+    assert strip_markdown("waiting (2m41s in)") == "waiting (2 minutes 41 seconds in)"
+    assert strip_markdown("Runtime: ~5m03s total") == "Runtime: ~5 minutes 3 seconds total"
+
+
+def test_bare_slash_and_trailing_slash():
+    assert strip_markdown("0:08 / 0:20 elapsed") == "0:08, 0:20 elapsed"
+    assert strip_markdown("into test_clips/ now") == "into test clips now"
+
+
+def test_real_glitch_chunk_is_fully_speakable():
+    src = ("Added `.gitignore` (ignores `test_clips/`, `*.mp4`/media, `.env`, "
+           "`__pycache__/`, `.venv/`, `eval_outputs/`). Commit `bc1ec0b` on `main`. "
+           "Net borrowing was $2,994 million across 2026–27.")
+    result = strip_markdown(src)
+    assert "_" not in result
+    assert "2, 994" not in result
+    assert "bc1ec0b" not in result
+    assert "dot gitignore" in result and "dot env" in result and "pycache" in result
+
+
+def test_slash_after_sentence_end_leaves_no_stray_comma():
+    assert strip_markdown("squares with the promise. / Does not establish it.") == (
+        "squares with the promise. Does not establish it.")
+
+
+def test_dropped_id_after_slash_leaves_clean_text():
+    assert strip_markdown("remote file files/yumzneio2vh3 deleted") == "remote file files deleted"
+    assert strip_markdown("verified (live browser on http://127.0.0.1:8791/x) fine") == (
+        "verified (live browser on) fine")
