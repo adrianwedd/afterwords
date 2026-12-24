@@ -11,6 +11,11 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 - **`AFTERWORDS_BACKENDS` env filter** — comma-separated backend allowlist so launchd can preload only e.g. `qwen3-0.6b` instead of probing every registered backend.
 - **`claude:` and `opencode:` keys in `.afterwords`** — documented and regression-tested. The managed runtime already resolved both. The legacy `~/.claude/hooks/tts-worker.sh` did not: a main Claude conversation there could only use `default:`. It now looks up `claude:` first, so installs still on the legacy hook match the managed runtime.
 
+### Fixed (message feed)
+
+- **The feed job no longer depends on Homebrew's Python link** — `scripts/run-tts-feed.sh` picks a working interpreter, the launchd job is kept as a template that sends nothing until `~/.afterwords` has a `send_to:` line, and `afterwords status` reports a feed job that cannot run.
+- **A feed pass lists each archive once** instead of once per waiting reply (30 s to under 1 s on a 38,000-file archive), and counts transcripts without audio in one line.
+
 ### Changed
 
 - **TTS chunk size 200→400** — fewer synthesis round-trips and fewer audible seams between chunks.

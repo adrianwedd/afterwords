@@ -285,6 +285,16 @@ send_to: telegram, discord
 
 Seen markers: current Hermes response groups are keyed by `hermes:<base-stem>` (chunk suffix `-c\d+` stripped); standalone legacy Hermes files retain bare-filename markers. Claude responses are keyed by `claude:<base-stem>`.
 
+### Running the feed
+
+`scripts/launchd/com.afterwords.tts-feed.plist.template` runs `scripts/run-tts-feed.sh`,
+which picks a working Python itself. Fill in `__REPO__` and `__HOME__`, save it in
+`~/Library/LaunchAgents/`, and load it with `launchctl bootstrap gui/$(id -u) <file>`.
+The job sends nothing until you add a `send_to:` line to `~/.afterwords`. It does not run in
+a project folder, so a project's `.afterwords` does not affect it. Before the first load, run
+`<repo>/scripts/run-tts-feed.sh --once --dry-run` from your home folder: it should list only
+replies you want sent. `afterwords status` reports a feed job that is failing or not loaded.
+
 ### Delivery ownership and de-duplication
 
 Gateway replies never enter the Afterwords feed lane. Local completed response groups enter it once, under a logical group marker, and per-target success markers prevent a confirmed delivery from being repeated. In-flight attempts are hash-bound and held for reconciliation when remote acceptance is ambiguous.

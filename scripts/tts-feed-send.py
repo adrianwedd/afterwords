@@ -457,6 +457,20 @@ def _item_has_held_attempt(marker: str, seen: set, *, persist: bool) -> bool:
     return False
 
 
+def index_chunks(archive_dir: Path) -> dict[str, list[Path]]:
+    """Every reply's chunks in playing order, from one listing of the archive.
+
+    Globbing per reply listed the whole archive again for each one. With 33,000 files
+    that took 30 seconds of every pass, and the job runs every 20.
+    """
+    found: dict[str, list[tuple[int, Path]]] = {}
+    for path in archive_dir.glob("*-c*.mp3"):
+        match = re.fullmatch(r"(.+)-c(\d+)", path.stem)
+        if match:
+            found.setdefault(match.group(1), []).append((int(match.group(2)), path))
+    return {stem: [path for _, path in sorted(chunks)] for stem, chunks in found.items()}
+
+
 def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False) -> set:
     new_seen = set(seen)
     sent_any = False
@@ -466,6 +480,8 @@ def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False
     for archive_dir, source in WATCH_DIRS:
         if not archive_dir.exists():
             continue
+        chunks_by_stem = index_chunks(archive_dir)
+        silent = 0  # transcripts with no audio
 
         # For Claude: group by base stem and only send complete (non-chunk) files
         if source == "claude":
@@ -496,7 +512,7 @@ def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False
                 # authorised delivery path.
                 if dry_run:
                     has_audio = (
-                        any(archive_dir.glob(f"{base_stem}-c[0-9]*.mp3"))
+                        base_stem in chunks_by_stem
                         or (archive_dir / f"{base_stem}.mp3").is_file()
                     )
                     if has_audio:
@@ -507,14 +523,16 @@ def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False
                     continue
 
                 # Merge chunks into single MP3
-                merged = merge_chunks(base_stem, archive_dir)
+                merged = (
+                    merge_chunks(base_stem, archive_dir) if base_stem in chunks_by_stem else None
+                )
                 if merged is None:
                     # No chunks — check for single MP3 with this stem
                     single_mp3 = archive_dir / f"{base_stem}.mp3"
                     if single_mp3.exists():
                         merged = copy_to_cache(single_mp3)
                     else:
-                        print(f"  [defer] {base_stem} has a completion sidecar but no audio")
+                        silent += 1
                         continue
 
                 print(f"  [{source}] {base_stem} -> {'+'.join(sorted(pending))}")
@@ -537,14 +555,11 @@ def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False
             # those groups for explicit reconciliation rather than bulk-send.
             for txt_file in sorted(archive_dir.glob("*.txt")):
                 base_stem = txt_file.stem
-                chunks = sorted(
-                    archive_dir.glob(f"{base_stem}-c[0-9]*.mp3"),
-                    key=lambda path: int(re.search(r"-c(\d+)\.mp3$", path.name).group(1)),
-                )
+                chunks = chunks_by_stem.get(base_stem, [])
                 single = archive_dir / f"{base_stem}.mp3"
                 source_audio = chunks or ([single] if single.is_file() else [])
                 if not source_audio:
-                    print(f"  [defer] {base_stem} has a completion sidecar but no audio")
+                    silent += 1
                     continue
 
                 marker = f"hermes:{single.name}" if not chunks else f"hermes:{base_stem}"
@@ -592,6 +607,9 @@ def process_new_files(seen: set, dry_run: bool = False, *, persist: bool = False
                 if all(f"{marker}:{target}" in new_seen for target in send_to):
                     new_seen.add(terminal_marker)
                 sent_any = sent_any or bool(delivered)
+
+        if silent:
+            print(f"  [defer] {silent} {source} transcript(s) have no audio yet")
 
     if not sent_any and not dry_run:
         print("  No new files")
