@@ -27,6 +27,104 @@ _TABLE_SEP = re.compile(r'^[-|:\s]+$')
 _TTS_FOOTER = re.compile(r'[a-z0-9._-]+\s*·.*$', re.I)
 
 
+# --- Speech normalisation ---------------------------------------------------
+# Qwen3 is an autoregressive codec model: text it has no pronunciation for
+# (hashes, opaque IDs, underscores, "$2, 994") makes it stall, loop or skip
+# words. These rules were each derived from a measured failure; see the
+# "Speech normalisation" tests.
+_CODE_EXT = (
+    r'py|sh|js|ts|tsx|jsx|json|jsonl|md|html|htm|css|yml|yaml|toml|txt|csv|tsv|'
+    r'mp4|mov|pdf|plist|log|lock|ini|cfg|sql|rs|go|rb|cpp|xml|zip'
+)
+_DROPPED = '\x00'  # placeholder for a removed token; resolved in _tidy_dropped
+_HEX_HASH = re.compile(r'(?<!\w)[0-9a-f]{7,40}(?!\w)')
+_UNDERSCORED = re.compile(r'(?<!\w)\w*_\w*(?!\w)')
+_BARE_TOKEN = re.compile(r'(?<!\w)[A-Za-z0-9]{8,}(?!\w)')
+
+
+def _digit_letter_switches(token: str) -> int:
+    return sum(
+        1 for a, b in zip(token, token[1:])
+        if (a.isdigit() and b.isalpha()) or (a.isalpha() and b.isdigit())
+    )
+
+
+def _is_mixed(token: str) -> bool:
+    return any(c.isdigit() for c in token) and any(c.isalpha() for c in token)
+
+
+def _spell_hash(match: re.Match) -> str:
+    token = match.group(0)
+    if sum(c.isdigit() for c in token) < 2 or not any(c.isalpha() for c in token):
+        return token  # a plain number or an ordinary word such as "defaced"
+    # Seven characters identify a commit; forty are unlistenable.
+    return ' '.join(token[:7].upper())
+
+
+def _speak_identifier(match: re.Match) -> str:
+    """snake_case → words, dropping machine-generated parts (video IDs etc.)."""
+    kept: list[str] = []
+    dropping = False
+    for part in (p for p in match.group(0).split('_') if p):
+        switches = _digit_letter_switches(part)
+        opaque = _is_mixed(part) and len(part) >= 5 and (
+            switches >= 3 or (switches >= 2 and part != part.lower() and part != part.upper())
+        )
+        # Once an ID starts, its remaining mixed fragments belong to it.
+        if opaque or (dropping and _is_mixed(part)):
+            dropping = True
+            continue
+        dropping = False
+        kept.append(part)
+    return ' '.join(kept) if kept else _DROPPED
+
+
+def _drop_opaque_token(match: re.Match) -> str:
+    token = match.group(0)
+    if _is_mixed(token) and _digit_letter_switches(token) >= 3:
+        return _DROPPED
+    return token
+
+
+def _space_list_comma(match: re.Match) -> str:
+    return ', ' if match.group(1) is not None else ','
+
+
+def _tidy_dropped(text: str) -> str:
+    text = re.sub(r'\s*' + _DROPPED + r'(?=\s*[.,;:!?)\]])', '', text)
+    text = text.replace(_DROPPED, ' ')
+    text = re.sub(r'([(\[])\s*,\s*', r'\1', text)
+    text = re.sub(r'\s*,\s*([)\]])', r'\1', text)
+    text = re.sub(r'\(\s*\)|\[\s*\]', ' ', text)
+    text = re.sub(r'\s+([)\]])', r'\1', text)
+    return text
+
+
+def _speakable(text: str) -> str:
+    """Rewrite tokens the TTS model cannot pronounce into ones it can."""
+    text = _HEX_HASH.sub(_spell_hash, text)
+    text = _UNDERSCORED.sub(_speak_identifier, text)
+    text = _BARE_TOKEN.sub(_drop_opaque_token, text)
+    # CSS/DOM selectors: "#toggleArcs" was read as "number toggle arcs".
+    text = re.sub(r'(?<![\w&])#(?=[A-Za-z])', '', text)
+    # "2m41s" was read as "to M forty-one S".
+    text = re.sub(
+        r'\b(\d+)m(\d{1,2})s\b',
+        lambda m: f'{int(m.group(1))} minutes {int(m.group(2))} seconds',
+        text,
+    )
+    # "basketball.py" was read as "pod pie" / "by why"; say the dot.
+    text = re.sub(r'\*\.(?=[A-Za-z])', 'dot ', text)
+    text = re.sub(r'(?<=[A-Za-z0-9])\.(' + _CODE_EXT + r')\b(?![\w-])', r' dot \1', text)
+    # Dotfiles (".env", ".gitignore") were silently skipped.
+    text = re.sub(r'(?<![\w.)\]])\.(?=[A-Za-z_]\w)', 'dot ', text)
+    # A free-standing slash was read as "divided"; a trailing one is noise.
+    text = re.sub(r'(?<=[.!?:;])\s+/\s+', ' ', text)
+    text = re.sub(r'\s+/\s+', ', ', text)
+    text = re.sub(r'(?<=\w)/(?=[\s,.;:!?)\]' + _DROPPED + r']|$)', '', text)
+    return text
+
+
 def _strip_tts_footer(text: str) -> str:
     """Drop the trailing model/token/cost footer so TTS never speaks it.
 
@@ -58,21 +156,22 @@ def _inline_markdown(text: str) -> str:
     text = re.sub(r'\bwww\.\S+', '', text)
     # Prefer the file basename over a long path (/a/b/foo.py → foo.py).
     text = re.sub(r'(?:[A-Za-z]:)?(?:/[\w.-]+)+/([\w.-]+\.\w+)\b', r'\1', text)
+    # A dash between numbers is a range ("10–15"), not a pause.
+    text = re.sub(r'(?<=\d)\s*[—–]\s*(?=\d)', ' to ', text)
     # Em/en dashes and arrows → short comma pauses.
     text = re.sub(r'\s*[—–]\s*', ', ', text)
     text = re.sub(r'\s*→\s*', ', ', text)
     text = re.sub(r'\s*<->\s*', ', ', text)
     text = re.sub(r'\s*->\s*', ', ', text)
-    # snake_case identifiers read better as words.
-    text = re.sub(
-        r'\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b',
-        lambda m: m.group(1).replace('_', ' '),
-        text,
-    )
+    # Identifiers, hashes, IDs and code punctuation → pronounceable words.
+    text = _speakable(text)
     # Normalize ellipses to a single pause character.
     text = re.sub(r'\.{3,}', '…', text)
-    text = re.sub(r'\s*,\s*', ', ', text)
+    # Space list commas, but never split a thousands separator: "$2, 994"
+    # made the model loop and fall silent.
+    text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))|(\s*,\s*)', _space_list_comma, text)
     text = re.sub(r'(,\s*){2,}', ', ', text)
+    text = _tidy_dropped(text)
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 
