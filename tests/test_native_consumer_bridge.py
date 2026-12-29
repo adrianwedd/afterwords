@@ -19,9 +19,40 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 
 
+INSTALLED = Path.home()/'.hermes/hermes-agent'
+
+
 def _manifest(variant):
     suffix = '-studio' if variant == 'studio' else ''
     return json.loads((REPO/f'hermes/patches/native-command-playback{suffix}.json').read_text())
+
+
+def _reviewed_source(tmp_path):
+    """Stage only reviewed consumer blobs, leaving the host checkout untouched."""
+    installed = INSTALLED
+    if not installed.is_dir():
+        pytest.skip('installed Hermes checkout unavailable')
+    # Prefer a supported installation, including any local edits the real
+    # verifier must reject. Otherwise use the local object store, offline.
+    head = subprocess.run(['git', '-C', str(installed), 'rev-parse', 'HEAD'],
+                          capture_output=True, text=True).stdout.strip()
+    manifests = [_manifest(v) for v in ('studio', 'm5')]
+    if any(head == m['installed_base'] for m in manifests):
+        return installed
+    git = ['git', '-C', str(installed)]
+    env = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+    for manifest in manifests:
+        rev = manifest['installed_base']
+        if subprocess.run([*git, 'cat-file', '-e', rev], env=env, capture_output=True).returncode:
+            continue
+        root = tmp_path/'reviewed'
+        for rel in manifest['files']:
+            target = root/rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(subprocess.check_output([*git, 'show', f'{rev}:{rel}'], env=env))
+        (root/'preparation.json').write_text(json.dumps(manifest))
+        return root
+    pytest.skip(f'unsupported Hermes {head} and no reviewed revision available locally')
 
 
 def test_ownership_does_not_leak_between_callers():
@@ -168,7 +199,7 @@ def test_playback_verifier_refuses_self_authored_manifest(tmp_path):
 
 @pytest.mark.parametrize('mode', ['audible', 'muted', 'occupied'])
 def test_staged_installed_sentence_consumer(tmp_path, mode):
-    root = Path.home()/'.hermes/hermes-agent'
+    root = _reviewed_source(tmp_path)
     py = next(iter(sorted((Path.home()/'.hermes/tools').glob('python-3.*/bin/python3'))), None)
     sp = next(iter(sorted((Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
     if not (py and sp and root.is_dir()):
@@ -235,7 +266,7 @@ assert lock.exists()==(mode=='occupied')
 assert pid.exists()==(mode=='occupied')
 print(json.dumps({'mode':mode,'syntheses':len(calls),'playback_calls':len(plays),'external_messages_sent':0}))
 ''')
-    result = subprocess.run([str(py), '-I', str(driver), str(root), str(sp), str(staged), str(tmp_path), mode],
+    result = subprocess.run([str(py), '-I', str(driver), str(INSTALLED), str(sp), str(staged), str(tmp_path), mode],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.splitlines()[-1])['playback_calls'] == (2 if mode=='audible' else 0)
@@ -292,7 +323,7 @@ def test_owner_publishing_pid_during_recheck_is_preserved(tmp_path, monkeypatch)
     assert not calls
     assert lock.exists() and pid.read_text() == str(os.getpid())
 
-def _stage_sandbox(tmp_path, staged, root):
+def _stage_sandbox(tmp_path, staged):
     """Shadow only the four patched consumers, keep every sibling module beside them.
 
     A staged tree has no ``__init__.py``, so a bare ``sys.path`` entry loses to the real package.
@@ -303,10 +334,10 @@ def _stage_sandbox(tmp_path, staged, root):
     patched = set(manifest['files'])
     packages = {Path(rel).parts[0] for rel in patched}
     for package in packages:
-        for child in (root/package).rglob('*'):
+        for child in (INSTALLED/package).rglob('*'):
             if '__pycache__' in child.parts:
                 continue
-            relative = child.relative_to(root)
+            relative = child.relative_to(INSTALLED)
             target = sandbox/relative
             if child.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -316,6 +347,8 @@ def _stage_sandbox(tmp_path, staged, root):
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.symlink_to(child)
+    for rel in patched:
+        assert (sandbox/rel).read_bytes() == (staged/rel).read_bytes()
     return sandbox
 
 
@@ -352,7 +385,7 @@ print(json.dumps(calls))
 
 
 def _guard_probe(tmp_path, mode):
-    root = Path.home()/'.hermes/hermes-agent'
+    root = _reviewed_source(tmp_path)
     py = next(iter(sorted((Path.home()/'.hermes/tools').glob('python-3.*/bin/python3'))), None)
     sp = next(iter(sorted((Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
     if not (py and sp and root.is_dir()):
@@ -360,11 +393,11 @@ def _guard_probe(tmp_path, mode):
     staged = tmp_path/'staged'
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
-    sandbox = _stage_sandbox(tmp_path, staged, root)
+    sandbox = _stage_sandbox(tmp_path, staged)
     driver = tmp_path/'guard.py'
     driver.write_text(GUARD_DRIVER)
     lock = tmp_path/'lock'
-    result = subprocess.run([str(py), '-I', str(driver), str(root), str(sandbox), str(sp), mode, str(lock)],
+    result = subprocess.run([str(py), '-I', str(driver), str(INSTALLED), str(sandbox), str(sp), mode, str(lock)],
                             capture_output=True, text=True, timeout=60,
                             env={**__import__('os').environ, 'AFTERWORDS_PLAY_LOCK': str(lock),
                                  'AFTERWORDS_PLAY_PID': str(tmp_path/'pid')})
@@ -420,7 +453,7 @@ print(json.dumps(calls))
 
 def test_sentence_pipeline_never_plays_without_the_bridge(tmp_path):
     """The pipeline swallows into a log line upstream; the invariant is that it must not play."""
-    root = Path.home()/'.hermes/hermes-agent'
+    root = _reviewed_source(tmp_path)
     py = next(iter(sorted((Path.home()/'.hermes/tools').glob('python-3.*/bin/python3'))), None)
     sp = next(iter(sorted((Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
     if not (py and sp and root.is_dir()):
@@ -428,10 +461,10 @@ def test_sentence_pipeline_never_plays_without_the_bridge(tmp_path):
     staged = tmp_path/'staged'
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
-    sandbox = _stage_sandbox(tmp_path, staged, root)
+    sandbox = _stage_sandbox(tmp_path, staged)
     driver = tmp_path/'sentence_guard.py'
     driver.write_text(SENTENCE_GUARD_DRIVER)
-    result = subprocess.run([str(py), '-I', str(driver), str(root), str(sandbox), str(sp)],
+    result = subprocess.run([str(py), '-I', str(driver), str(INSTALLED), str(sandbox), str(sp)],
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     row = json.loads(result.stdout.splitlines()[-1])
@@ -444,7 +477,7 @@ def test_sentence_pipeline_never_plays_without_the_bridge(tmp_path):
 
 def test_preparation_stages_over_a_superseded_installation(tmp_path):
     """The live checkout carries a patch already; staging must not need it to be pristine."""
-    root = Path.home()/'.hermes/hermes-agent'
+    root = _reviewed_source(tmp_path)
     if not (root/'hermes_cli/voice.py').is_file():
         pytest.skip('installed Hermes checkout unavailable')
     staged = tmp_path/'staged'
@@ -459,7 +492,7 @@ def test_preparation_stages_over_a_superseded_installation(tmp_path):
 
 def test_check_reports_current_superseded_and_changed(tmp_path):
     """--check is the post-update gate: it names the state instead of guessing."""
-    root = Path.home()/'.hermes/hermes-agent'
+    root = _reviewed_source(tmp_path)
     if not (root/'hermes_cli/voice.py').is_file():
         pytest.skip('installed Hermes checkout unavailable')
     staged = tmp_path/'staged'
