@@ -64,7 +64,8 @@ def verify_installed(staged, root, manifest):
 
 def canonical_manifest(staged_manifest, root):
     repo = Path(__file__).resolve().parents[1]
-    candidates = [repo/'hermes/patches/native-command-playback-studio.json',
+    candidates = [repo/'hermes/patches/native-command-playback-d8778557.json',
+                  repo/'hermes/patches/native-command-playback-studio.json',
                   repo/'hermes/patches/native-command-playback.json']
     matches = [(path, json.loads(path.read_text())) for path in candidates
                if json.loads(path.read_text()) == staged_manifest]

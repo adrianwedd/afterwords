@@ -23,7 +23,7 @@ INSTALLED = Path.home()/'.hermes/hermes-agent'
 
 
 def _manifest(variant):
-    suffix = '-studio' if variant == 'studio' else ''
+    suffix = '' if variant == 'm5' else '-' + variant
     return json.loads((REPO/f'hermes/patches/native-command-playback{suffix}.json').read_text())
 
 
@@ -36,7 +36,7 @@ def _reviewed_source(tmp_path):
     # verifier must reject. Otherwise use the local object store, offline.
     head = subprocess.run(['git', '-C', str(installed), 'rev-parse', 'HEAD'],
                           capture_output=True, text=True).stdout.strip()
-    manifests = [_manifest(v) for v in ('studio', 'm5')]
+    manifests = [_manifest(v) for v in ('d8778557', 'studio', 'm5')]
     if any(head == m['installed_base'] for m in manifests):
         return installed
     git = ['git', '-C', str(installed)]
@@ -255,7 +255,7 @@ speaker._origin=lambda:SimpleNamespace(text_to_speech_tool=tool)
 voice_mode.play_audio_file=play
 original=bridge.native_playback
 bridge.native_playback=lambda function,path:original(function,path,timeout=.1)
-pipeline=speaker._SyncSentencePipeline(threading.Event())
+pipeline=speaker._SyncSentencePipeline(threading.Event(), **({"failed": speaker._FailureNotice(None)} if hasattr(speaker, "_FailureNotice") else {}))
 pipeline.speak('First captured sentence.')
 pipeline.speak('Second captured sentence.')
 pipeline.close()
@@ -272,7 +272,7 @@ print(json.dumps({'mode':mode,'syntheses':len(calls),'playback_calls':len(plays)
     assert json.loads(result.stdout.splitlines()[-1])['playback_calls'] == (2 if mode=='audible' else 0)
 
 
-@pytest.mark.parametrize('variant', ['m5', 'studio'])
+@pytest.mark.parametrize('variant', ['m5', 'studio', 'd8778557'])
 def test_preparation_refuses_source_drift_without_creating_output(tmp_path, variant):
     root = tmp_path/'hermes'
     manifest = _manifest(variant)
@@ -444,7 +444,7 @@ def play(path):
     calls['play'] += 1
     return True
 voice_mode.play_audio_file = play
-pipeline = speaker._SyncSentencePipeline(threading.Event())
+pipeline = speaker._SyncSentencePipeline(threading.Event(), **({"failed": speaker._FailureNotice(None)} if hasattr(speaker, "_FailureNotice") else {}))
 pipeline.speak('Sentence without a bridge.')
 pipeline.close()
 print(json.dumps(calls))

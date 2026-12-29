@@ -1,0 +1,136 @@
+--- a/speech/command_provider.py
++++ b/speech/command_provider.py
+@@ -194,0 +195,24 @@
++def _afterwords_bridge():
++    """Return the Afterwords native bridge, or fail before any audio work.
++
++    The bridge owns the mute flag and the shared playback lease. Stock playback bypasses
++    both, so a missing or incomplete bridge must fail loudly here instead of degrading to
++    unguarded audio: this dependency is deliberate and installation is hash-checked.
++    """
++    try:
++        import afterwords_native as bridge
++    except ImportError as exc:
++        raise RuntimeError(
++            "afterwords_native is not importable; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py). Refusing to synthesise or play "
++            "audio outside the shared playback lease.") from exc
++    missing = [name for name in ("native_synthesis", "native_playback", "command_environment")
++               if not callable(getattr(bridge, name, None))]
++    if missing:
++        raise RuntimeError(
++            "afterwords_native is missing %s; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py)." % ", ".join(missing))
++    return bridge
++
++
++
+@@ -215,0 +240 @@
++    scrubbed.update(_afterwords_bridge().command_environment())
+--- a/speech/synthesis/speaker.py
++++ b/speech/synthesis/speaker.py
+@@ -29,0 +30,24 @@
++
++def _afterwords_bridge():
++    """Return the Afterwords native bridge, or fail before any audio work.
++
++    The bridge owns the mute flag and the shared playback lease. Stock playback bypasses
++    both, so a missing or incomplete bridge must fail loudly here instead of degrading to
++    unguarded audio: this dependency is deliberate and installation is hash-checked.
++    """
++    try:
++        import afterwords_native as bridge
++    except ImportError as exc:
++        raise RuntimeError(
++            "afterwords_native is not importable; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py). Refusing to synthesise or play "
++            "audio outside the shared playback lease.") from exc
++    missing = [name for name in ("native_synthesis", "native_playback", "command_environment")
++               if not callable(getattr(bridge, name, None))]
++    if missing:
++        raise RuntimeError(
++            "afterwords_native is missing %s; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py)." % ", ".join(missing))
++    return bridge
++
++
+@@ -63 +87 @@
+-        play_audio_file(tmp_path)
++        _afterwords_bridge().native_playback(play_audio_file, tmp_path)
+@@ -166 +190 @@
+-            raw = _origin().text_to_speech_tool(text=cleaned, output_path=tmp_path)
++            raw = _afterwords_bridge().native_synthesis(_origin().text_to_speech_tool, text=cleaned, output_path=tmp_path)
+@@ -192 +216 @@
+-                    play_audio_file(tmp_path)
++                    _afterwords_bridge().native_playback(play_audio_file, tmp_path)
+--- a/hermes_cli/cli_voice_mixin.py
++++ b/hermes_cli/cli_voice_mixin.py
+@@ -19,0 +20,24 @@
++
++
++def _afterwords_bridge():
++    """Return the Afterwords native bridge, or fail before any audio work.
++
++    The bridge owns the mute flag and the shared playback lease. Stock playback bypasses
++    both, so a missing or incomplete bridge must fail loudly here instead of degrading to
++    unguarded audio: this dependency is deliberate and installation is hash-checked.
++    """
++    try:
++        import afterwords_native as bridge
++    except ImportError as exc:
++        raise RuntimeError(
++            "afterwords_native is not importable; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py). Refusing to synthesise or play "
++            "audio outside the shared playback lease.") from exc
++    missing = [name for name in ("native_synthesis", "native_playback", "command_environment")
++               if not callable(getattr(bridge, name, None))]
++    if missing:
++        raise RuntimeError(
++            "afterwords_native is missing %s; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py)." % ", ".join(missing))
++    return bridge
++
+@@ -337 +361 @@
+-            raw_result = text_to_speech_tool(text=tts_text, output_path=mp3_path)
++            raw_result = _afterwords_bridge().native_synthesis(text_to_speech_tool, text=tts_text, output_path=mp3_path)
+@@ -348 +372 @@
+-                    play_audio_file(play_path)
++                    _afterwords_bridge().native_playback(play_audio_file, play_path)
+--- a/hermes_cli/voice.py
++++ b/hermes_cli/voice.py
+@@ -115,0 +116,24 @@
++def _afterwords_bridge():
++    """Return the Afterwords native bridge, or fail before any audio work.
++
++    The bridge owns the mute flag and the shared playback lease. Stock playback bypasses
++    both, so a missing or incomplete bridge must fail loudly here instead of degrading to
++    unguarded audio: this dependency is deliberate and installation is hash-checked.
++    """
++    try:
++        import afterwords_native as bridge
++    except ImportError as exc:
++        raise RuntimeError(
++            "afterwords_native is not importable; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py). Refusing to synthesise or play "
++            "audio outside the shared playback lease.") from exc
++    missing = [name for name in ("native_synthesis", "native_playback", "command_environment")
++               if not callable(getattr(bridge, name, None))]
++    if missing:
++        raise RuntimeError(
++            "afterwords_native is missing %s; reinstall the Afterwords native bridge "
++            "(afterwords/scripts/prepare-hermes-native.py)." % ", ".join(missing))
++    return bridge
++
++
++
+@@ -632 +656 @@
+-    raw_result = text_to_speech_tool(text=tts_text, output_path=mp3_path)
++    raw_result = _afterwords_bridge().native_synthesis(text_to_speech_tool, text=tts_text, output_path=mp3_path)
+@@ -646 +670 @@
+-            play_audio_file(play_path)
++            _afterwords_bridge().native_playback(play_audio_file, play_path)
+--- a/gateway/run_turn_persistence.py
++++ b/gateway/run_turn_persistence.py
+@@ -326 +326 @@
+-            **hook_ctx, "response": (response or "")[:500], "model": agent_result.get("model", ""),
++            **hook_ctx, "response": response or "", "model": agent_result.get("model", ""),

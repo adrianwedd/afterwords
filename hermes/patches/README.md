@@ -84,20 +84,13 @@ messages or establish acoustic acceptance. The patch is maintained here as an
 explicit local compatibility dependency, not an upstream Hermes release claim.
 Applying it is part of the final runtime approval, not preparation.
 
-The preparer defaults to `--variant auto` and selects a variant only when exactly
-one recorded file layout exists on the target. The historical M5 manifest keeps
-the pre-`speech/` layout at Hermes `ae2a81c`; the Studio manifest targets exact
-Hermes v0.23.6 commit `a6d60eda2aa`, where the command runner and synchronous
-speaker moved to `speech/command_provider.py` and
-`speech/synthesis/speaker.py`. The Studio manifest is revision 6 and the M5
-manifest is revision 5; both carry the same guarded
-fail-before-audio contract. Give `--variant m5` or `--variant studio` only when
-auditing a known layout explicitly.
+The preparer selects the manifest by full Hermes commit. The original M5
+manifest covers ae2a81c, Studio covers a6d60eda and revision 8 covers
+d8778557. The latter two share a directory layout. Each file must still match
+a recognised hash. A prepared copy outside Git must carry the exact canonical
+manifest and matching files.
 
-Layout selection is not source acceptance. Every chosen file must still match a
-recorded pristine/current/superseded hash, and preparation refuses anything
-else. Neither variant updates the Hermes repository, discards its dirty changes,
-installs the staged files, or changes profile configuration. Stage against the
-exact target host and recheck all hashes at application. Do not treat M5 and
-Studio compatibility as interchangeable: Studio v0.23.6 is verified here;
-current M5 source remains a separate readback gate.
+Revision 8 covers the synchronous command provider, both CLI fallbacks, the
+macOS temporary WAV playback path and the gateway response passed to the end
+hook. It preserves the upstream failure callback and reported artifact path.
+Staging and running isolated playback tests leave the live gateway untouched.
