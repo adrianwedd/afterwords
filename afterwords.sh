@@ -1254,6 +1254,9 @@ wav = os.path.realpath(os.path.join(voices, p.get('reference_audio') or ''))
 if os.path.dirname(os.path.realpath(profile)) != voices:
     sys.stdout.write(name + ' is not a profile inside voices/. Nothing was uploaded.' + chr(0))
     sys.exit()
+if p.get('cloud_voice_id'):
+    sys.stdout.write(name + ' already has a cloud voice ID. Check afterwords voices --cloud. Nothing was uploaded.' + chr(0))
+    sys.exit()
 inside = wav.startswith(voices + os.sep) and os.path.isfile(wav)
 fields = ['ok' if inside else name + ' has no recording inside voices/. Nothing was uploaded.',
           wav, p.get('backend') or 'qwen3-0.6b',
@@ -1262,6 +1265,18 @@ sys.stdout.buffer.write(b''.join(str(f).replace(chr(0), '').encode() + bytes(1) 
 " 2>/dev/null)
     [ "$state" = "ok" ] || fail "${state:-Could not read voices/${name}.json}"
     wav_complete "$wav_path" || fail "$(basename "$wav_path") is not a complete WAV recording. Nothing was uploaded."
+
+    python3 -c "
+import sys, wave
+with wave.open(sys.argv[1], 'rb') as recording:
+    duration = recording.getnframes() / recording.getframerate()
+    sys.exit(0 if 5 <= duration <= 60 else 2)
+" "$wav_path" 2>/dev/null || {
+        if [ "$?" -eq 2 ]; then
+            fail "Cloud recordings must be between 5 and 60 seconds. Nothing was uploaded."
+        fi
+        fail "Cannot measure the WAV recording. Nothing was uploaded."
+    }
 
     # The API refuses uploads without consent and records when it was given, so
     # it must come from the user: no default yes, and no stdin means no.
