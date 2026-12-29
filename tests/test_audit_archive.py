@@ -198,3 +198,25 @@ def test_report_ends_with_the_reference_behind_the_bad_clips(tmp_path):
     assert any("transcript does not match" in note for note in rows[0]["notes"])
     report = audit_archive.render_text(pairs, rows, "2026-12-29")
     assert report.index("flagged:") < report.index("reference recordings behind the flagged clips:")
+
+
+def test_similar_letters_cannot_reverse_meaning():
+    assert not score("It is incompatible.", "It was compatible.").ok
+
+
+@pytest.mark.parametrize("opening", ["Nobody calls me", "Hot"])
+def test_unrequested_opening_without_current_reference_match(opening):
+    assert not score(LONG_REPLY, opening + " " + LONG_REPLY).ok
+
+
+@pytest.mark.parametrize("size,missing", [(200, [4, 5]), (400, [])])
+def test_select_split_across_surviving_clips(tmp_path, size, missing):
+    archive_reply(tmp_path, "k-20261229-131736-1-2", LONG_REPLY, [1, 2, 3])
+    chunks = audit_archive.chunk_text(LONG_REPLY, size)
+    pairs = audit_archive.discover_pairs([tmp_path])
+    for pair in pairs:
+        pair.transcript = chunks[pair.clip - 1]
+    assert len(audit_archive.resolve_replies(pairs, 0)) == 3
+    resolved = audit_archive.resolve_replies(pairs, float("inf"))
+    assert [p.clip for p in resolved if p.missing] == missing
+    assert [p.expected for p in resolved] == chunks

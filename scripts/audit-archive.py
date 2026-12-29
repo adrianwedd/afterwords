@@ -155,16 +155,25 @@ def fitting_splits(text: str, highest: int) -> list[list[str]]:
         chunks = chunk_text(text, size)
         if len(chunks) >= highest and chunks not in splits:
             splits.append(chunks)
-    return [chunks for chunks in splits if len(chunks) == highest] or splits
+    return sorted(splits, key=len)
 
 
-def pair_reply(base: Path, voice: str, stamp: str, clips: dict[int | None, Path], now: float) -> list[Pair]:
+def pair_reply(base: Path, voice: str, stamp: str, clips: dict[int | None, Path], now: float,
+               heard: dict[int, str] | None = None) -> list[Pair]:
     """Pair one reply's clips with the part of its text each should have said."""
     text_path = base.with_name(base.name + ".txt")
     has_text = text_path.exists()
     text = text_path.read_text(encoding="utf-8").strip() if has_text else ""
     numbers = [n for n in clips if n is not None]
     splits = fitting_splits(text, max(numbers)) if numbers and text else []
+
+    if splits and heard:
+        # All clips in a reply used the same worker. Missing tails can make
+        # legacy replies look complete under the newer, larger chunk size.
+        def error(chunks):
+            return sum(word_error_rate(normalize_words(chunks[n-1]), normalize_words(words))
+                       for n, words in heard.items() if words)
+        splits = [min(splits, key=error)]
 
     pairs: list[Pair] = []
     for number, audio in sorted(clips.items(), key=lambda item: item[0] or 0):
@@ -248,15 +257,43 @@ def stuttered_words(expected: list[str], heard: list[str]) -> list[str]:
     return [word for word, n in runs(heard) if word not in intended for _ in range(n)]
 
 
-def letters_match(expected: list[str], heard: list[str]) -> float:
-    """Similarity ignoring word breaks, so 'relay.mjs' matches 'relay dot M J S'."""
-    return SequenceMatcher(None, "".join(expected), "".join(heard), autojunk=False).ratio()
+def resolve_replies(pairs: list[Pair], now: float) -> list[Pair]:
+    groups = defaultdict(list)
+    for pair in pairs:
+        groups[pair.text_path].append(pair)
+    resolved = []
+    for path, group in groups.items():
+        if not path or not all(p.clip for p in group):
+            resolved.extend(group)
+            continue
+        saved = {p.clip: p for p in group if not p.missing}
+        first = group[0]
+        reply = pair_reply(path.with_suffix(""), first.voice, first.stamp,
+                           {n: p.audio for n, p in saved.items()}, now,
+                           {n: p.transcript for n, p in saved.items()})
+        for pair in reply:
+            if not pair.missing:
+                original = saved[pair.clip]
+                pair.transcript = original.transcript
+                pair.issues.extend(i for i in original.issues if i not in pair.issues)
+        resolved.extend(reply)
+    return resolved
+
+
+def spelling_matches(text: str, heard: list[str]) -> bool:
+    # Only ignore boundaries and spoken punctuation present in the source.
+    for symbol, word in ((".", "dot"), ("/", "slash"), ("_", "underscore"),
+                         ("-", "dash"), (":", "colon")):
+        if word in heard:
+            text = text.replace(symbol, f" {word} ")
+    return "".join(normalize_words(text)) == "".join(heard)
 
 
 def score_pair(pair: Pair, model, lang: str | None, reference_text: str = "") -> None:
     if not pair.candidates or pair.missing:
         return
-    pair.transcript = transcribe(pair.audio, model, lang)
+    if model is not None:
+        pair.transcript = transcribe(pair.audio, model, lang)
     if not pair.transcript:
         pair.issues.append("empty whisper output")
         return
@@ -276,10 +313,16 @@ def score_pair(pair: Pair, model, lang: str | None, reference_text: str = "") ->
     stutter = [word for word in stuttered_words(expected_words, actual_words) if word not in pair.leaked]
     if stutter:
         pair.issues.append(f"repeated words: {' '.join(stutter)}")
+    if not pair.issues and len(expected_words) >= 5:
+        for offset in range(1, min(6, len(actual_words) - 3)):
+            if (actual_words[offset:offset+5] == expected_words[:5]
+                    and any(w not in COMMON_WORDS for w in actual_words[:offset])):
+                pair.issues.append("unexpected opening: " + " ".join(actual_words[:offset]))
+                break
     if pair.similarity >= 0.78 and pair.word_error_rate <= 0.35:
         return
     # Paths and hashes are heard as many short words. The letters still line up.
-    pair.spelled_out = letters_match(expected_words, actual_words) >= 0.8
+    pair.spelled_out = spelling_matches(pair.expected, actual_words)
     if pair.spelled_out:
         return
     if pair.similarity < 0.78:
@@ -504,12 +547,17 @@ def main(argv: list[str] | None = None) -> int:
 
         def score(pair: Pair) -> None:
             try:
-                score_pair(pair, model, lang, spoken[pair.voice])
+                if pair.candidates and not pair.missing:
+                    pair.transcript = transcribe(pair.audio, model, lang)
             except Exception as exc:
                 pair.issues.append(f"transcription error: {exc}")
 
         with ThreadPoolExecutor(WORKERS) as pool:
             list(pool.map(score, pairs))
+        pairs = resolve_replies(pairs, time.time())
+        for pair in pairs:
+            if not pair.issues:
+                score_pair(pair, None, lang, spoken[pair.voice])
 
     references = check_references(pairs, model, lang)
     if args.json:
