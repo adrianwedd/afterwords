@@ -29,6 +29,7 @@ afterwords logs        # tail server log
 afterwords voices      # list voices (--demo to play samples)
 afterwords mute        # toggle TTS playback on/off (mute the Mac; synthesis continues)
 afterwords clone       # clone a voice from YouTube
+afterwords audit --archive  # check today's spoken clips against their text
 afterwords uninstall   # remove service + optionally hooks
 
 # Codex CLI speech (run inside the interactive Codex session)
@@ -134,6 +135,12 @@ Never route from the globally newest lease or most recently active session: a
 multiplexed gateway can run unrelated conversations concurrently.
 
 The repo's own `.afterwords` is deliberately both git-tracked (it ships the default agent→voice mapping) and listed in `.gitignore` (so the entry documents intent, though gitignore does not silence tracked files). Local edits to it are personal preference: never commit `.afterwords` changes unless a task explicitly says so.
+
+## When the owner says renders sound bad
+
+Start with the newest clips in `~/.claude/tts-archive`, today's first: `afterwords audit --archive`. Compare each clip with the text it was meant to say. Then check the reference WAVs of the voices in those clips, and only those. The command does both. Do not start with old audits, older archive clips or a new benchmark. Widen the search only if the latest clips don't explain it.
+
+The command measures; it does not listen. A clip can say every word and still sound unlike its reference, or carry noise that the recogniser ignores.
 
 ## Backends
 

@@ -518,7 +518,7 @@ afterwords/
 │   ├── chunk-text.py               ← CLI version (called from shell hooks)
 │   ├── reclone-flagship.py         ← reclone a voice from scratch
 │   ├── gen-comparison-audio.sh     ← generate backend-comparison samples
-│   └── audit-archive.py            ← audit ~/.*/tts-archive/ MP3s + sidecars
+│   └── audit-archive.py            ← check the latest spoken clips against their text
 ├── docs/                     ← demo site + reference docs (GitHub Pages)
 ├── requirements.txt          ← runtime deps
 ├── requirements-dev.txt      ← test deps (pytest>=9.0.3, httpx)

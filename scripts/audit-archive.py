@@ -1,23 +1,45 @@
 #!/usr/bin/env python3
-"""Audit archived TTS responses against their requested text.
+"""Check the latest spoken replies against the text they were meant to say.
 
-The Claude/Codex workers archive paired files:
-  - {voice}-{stamp}.mp3: synthesized audio
-  - {voice}-{stamp}.txt: exact text sent to /synthesize
+The workers archive one text file per reply and one MP3 per spoken clip:
+  - {voice}-{stamp}.txt: the whole reply
+  - {voice}-{stamp}-c1.mp3, -c2.mp3, ...: the clips it was split into
+Older replies are a single {voice}-{stamp}.mp3.
 
-This script transcribes the audio with faster-whisper, compares it to the
-sidecar text, and buckets results by input length and risky text patterns.
+Today's clips are checked by default, or the newest day that has any. Each clip
+is transcribed with faster-whisper and compared with its own part of the reply.
+The report ends with the reference recordings of the voices that had bad clips.
+These are measurements, not a listening verdict: the recogniser makes mistakes,
+mostly on file paths, hashes and names.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import time
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 from difflib import SequenceMatcher
+from itertools import groupby
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from chunks import CHUNK_CHARS, chunk_text  # noqa: E402
+
+VOICES_DIR = REPO / "voices"
+# The managed worker splits replies at CHUNK_CHARS; the legacy hook used 200.
+CHUNK_SIZES = (CHUNK_CHARS, 200)
+# A reply still being spoken has clips to come, so do not call them missing yet.
+IN_PROGRESS_SECONDS = 600
+# Clips transcribed at once, one core each. Leaves two for the speech server.
+WORKERS = max(1, min(8, (os.cpu_count() or 3) - 2))
 
 DEFAULT_ARCHIVES = (
     Path.home() / ".claude" / "tts-archive",
@@ -31,6 +53,15 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("all_caps", re.compile(r"\b[A-Z]{3,}\b")),
     ("em_dash", re.compile(r"\u2014|--")),
 )
+
+NUMBER_WORDS = {word: str(n) for n, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
+# Too common to be evidence that a voice is repeating its reference recording.
+COMMON_WORDS = frozenset(
+    "a about all am an and any are as at be been but by can could did do does for from get go got had has "
+    "have he her here him his how i if in into is it its just like me more my no not now of off oh ok on "
+    "one or our out over she should so some than that the their them then there these they this those to "
+    "too two up us was we well were what when where which who why will with would yes you your".split())
 
 
 @dataclass
@@ -46,23 +77,25 @@ class Pair:
     length_bucket: str = ""
     patterns: list[str] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
+    clip: int | None = None
+    # Texts this clip may hold, when more than one split fits the clip count.
+    candidates: list[str] = field(default_factory=list)
+    leaked: list[str] = field(default_factory=list)
+    missing: bool = False
+    spelled_out: bool = False
 
     @property
     def ok(self) -> bool:
         if self.issues:
             return False
-        if self.similarity is None or self.word_error_rate is None:
+        if self.spelled_out or self.similarity is None or self.word_error_rate is None:
             return True
         return self.similarity >= 0.78 and self.word_error_rate <= 0.35
 
 
 def normalize_words(text: str) -> list[str]:
-    words = []
-    for token in text.lower().split():
-        token = "".join(ch for ch in token if ch.isalnum() or ch == "'")
-        if token:
-            words.append(token)
-    return words
+    text = text.lower().replace("\u2019", "'").replace("'", "")
+    return [NUMBER_WORDS.get(word, word) for word in re.findall(r"[^\W_]+", text)]
 
 
 def word_error_rate(expected: list[str], actual: list[str]) -> float:
@@ -93,41 +126,99 @@ def pattern_names(text: str) -> list[str]:
 
 
 def split_voice_stamp(stem: str) -> tuple[str, str]:
-    match = re.match(r"^(.+)-(\d{8}-\d{6})$", stem)
+    """Split a reply name. Workers may add a PID and a random number to the time."""
+    match = re.match(r"^(.+)-(\d{8}-\d{6})(?:-\d+)*$", stem)
     if not match:
         return stem, ""
     return match.group(1), match.group(2)
 
 
-def discover_pairs(archive_dirs: list[Path]) -> list[Pair]:
+def split_clip(stem: str) -> tuple[str, int | None]:
+    match = re.match(r"^(.+)-c(\d+)$", stem)
+    return (match.group(1), int(match.group(2))) if match else (stem, None)
+
+
+def choose_day(archive_dirs: list[Path], today: str) -> str:
+    """Today if anything was spoken today, otherwise the newest day with clips."""
+    days = {
+        split_voice_stamp(split_clip(audio.stem)[0])[1][:8]
+        for archive_dir in archive_dirs if archive_dir.exists()
+        for audio in archive_dir.glob("*.mp3")
+    } - {""}
+    return today if today in days or not days else max(days)
+
+
+def fitting_splits(text: str, highest: int) -> list[list[str]]:
+    """Ways of splitting the reply that could have produced this many clips."""
+    splits: list[list[str]] = []
+    for size in CHUNK_SIZES:
+        chunks = chunk_text(text, size)
+        if len(chunks) >= highest and chunks not in splits:
+            splits.append(chunks)
+    return [chunks for chunks in splits if len(chunks) == highest] or splits
+
+
+def pair_reply(base: Path, voice: str, stamp: str, clips: dict[int | None, Path], now: float) -> list[Pair]:
+    """Pair one reply's clips with the part of its text each should have said."""
+    text_path = base.with_name(base.name + ".txt")
+    has_text = text_path.exists()
+    text = text_path.read_text(encoding="utf-8").strip() if has_text else ""
+    numbers = [n for n in clips if n is not None]
+    splits = fitting_splits(text, max(numbers)) if numbers and text else []
+
     pairs: list[Pair] = []
-    seen: set[Path] = set()
+    for number, audio in sorted(clips.items(), key=lambda item: item[0] or 0):
+        pair = Pair(audio=audio, text_path=text_path if has_text else None,
+                    voice=voice, stamp=stamp, clip=number)
+        if not has_text:
+            pair.issues.append("missing sidecar text")
+        elif not text:
+            pair.issues.append("empty sidecar text")
+        elif number is None:
+            pair.candidates = [text]
+        elif splits:
+            pair.candidates = list(dict.fromkeys(chunks[number - 1] for chunks in splits))
+        else:
+            pair.issues.append("more clips than the text splits into")
+        pairs.append(pair)
+
+    if splits:
+        in_progress = now - text_path.stat().st_mtime < IN_PROGRESS_SECONDS
+        # The split closest to the clips we have claims the fewest missing ones.
+        chunks = min(splits, key=len)
+        for number, chunk in enumerate(chunks, 1):
+            if number in clips or (in_progress and number > max(numbers)):
+                continue
+            pairs.append(Pair(audio=base.with_name(f"{base.name}-c{number}.mp3"), text_path=text_path,
+                              voice=voice, stamp=stamp, clip=number, candidates=[chunk],
+                              missing=True, issues=["clip was never saved"]))
+
+    for pair in pairs:
+        pair.expected = pair.candidates[0] if pair.candidates else ""
+        pair.length_bucket = length_bucket(pair.expected)
+        pair.patterns = pattern_names(pair.expected)
+    return sorted(pairs, key=lambda pair: pair.clip or 0)
+
+
+def discover_pairs(archive_dirs: list[Path], day: str | None = None, voice: str | None = None,
+                   now: float | None = None) -> list[Pair]:
+    """Pair archived clips with their text, optionally for one YYYYMMDD day or voice."""
+    replies: dict[Path, dict[int | None, Path]] = defaultdict(dict)
     for archive_dir in archive_dirs:
         if not archive_dir.exists():
             continue
-        for audio in sorted(archive_dir.glob("*.mp3")):
-            audio = audio.resolve()
-            if audio in seen:
+        for audio in archive_dir.glob("*.mp3"):
+            reply, clip = split_clip(audio.stem)
+            reply_voice, stamp = split_voice_stamp(reply)
+            if (day and stamp[:8] != day) or (voice and reply_voice != voice):
                 continue
-            seen.add(audio)
+            audio = audio.resolve()
+            replies[audio.with_name(reply)][clip] = audio
 
-            text_path = audio.with_suffix(".txt")
-            voice, stamp = split_voice_stamp(audio.stem)
-            pair = Pair(
-                audio=audio,
-                text_path=text_path if text_path.exists() else None,
-                voice=voice,
-                stamp=stamp,
-            )
-            if pair.text_path is None:
-                pair.issues.append("missing sidecar text")
-            else:
-                pair.expected = pair.text_path.read_text(encoding="utf-8").strip()
-                if not pair.expected:
-                    pair.issues.append("empty sidecar text")
-            pair.length_bucket = length_bucket(pair.expected)
-            pair.patterns = pattern_names(pair.expected)
-            pairs.append(pair)
+    now = time.time() if now is None else now
+    pairs: list[Pair] = []
+    for base in sorted(replies, key=lambda path: (split_voice_stamp(path.name)[1], path.name)):
+        pairs.extend(pair_reply(base, *split_voice_stamp(base.name), replies[base], now))
     return pairs
 
 
@@ -137,28 +228,126 @@ def transcribe(audio: Path, model, lang: str | None) -> str:
     return " ".join(segment.text.strip() for segment in segments).strip()
 
 
-def score_pair(pair: Pair, model, lang: str | None) -> None:
-    if not pair.expected:
+def leaked_words(expected: list[str], heard: list[str], reference: list[str]) -> list[str]:
+    """Extra words in the clip that the voice's reference recording also says."""
+    extra = Counter(heard) - Counter(expected)
+    return [word for word in dict.fromkeys(heard)
+            if word in extra and word in reference and word not in COMMON_WORDS
+            and not word.isdigit() for _ in range(extra[word])]
+
+
+def stuttered_words(expected: list[str], heard: list[str]) -> list[str]:
+    """Words the clip repeats back to back when its text does not: 'pop pop pop'."""
+    def runs(words: list[str]) -> list[tuple[str, int]]:
+        counted = ((word, len(list(run))) for word, run in groupby(words))
+        # Hashes and links repeat characters and "slash" when read out correctly.
+        return [(word, n) for word, n in counted
+                if word.isalpha() and word != "slash" and n >= (2 if len(word) > 1 else 3)]
+
+    intended = {word for word, _ in runs(expected)}
+    return [word for word, n in runs(heard) if word not in intended for _ in range(n)]
+
+
+def letters_match(expected: list[str], heard: list[str]) -> float:
+    """Similarity ignoring word breaks, so 'relay.mjs' matches 'relay dot M J S'."""
+    return SequenceMatcher(None, "".join(expected), "".join(heard), autojunk=False).ratio()
+
+
+def score_pair(pair: Pair, model, lang: str | None, reference_text: str = "") -> None:
+    if not pair.candidates or pair.missing:
         return
     pair.transcript = transcribe(pair.audio, model, lang)
     if not pair.transcript:
         pair.issues.append("empty whisper output")
         return
 
-    expected_words = normalize_words(pair.expected)
     actual_words = normalize_words(pair.transcript)
+    pair.expected = min(pair.candidates,
+                        key=lambda text: word_error_rate(normalize_words(text), actual_words))
+    pair.length_bucket = length_bucket(pair.expected)
+    pair.patterns = pattern_names(pair.expected)
+    expected_words = normalize_words(pair.expected)
     pair.similarity = SequenceMatcher(None, expected_words, actual_words).ratio()
     pair.word_error_rate = word_error_rate(expected_words, actual_words)
+    pair.leaked = leaked_words(expected_words, actual_words, normalize_words(reference_text))
 
+    if pair.leaked:
+        pair.issues.append(f"words from the reference recording: {' '.join(pair.leaked)}")
+    stutter = [word for word in stuttered_words(expected_words, actual_words) if word not in pair.leaked]
+    if stutter:
+        pair.issues.append(f"repeated words: {' '.join(stutter)}")
+    if pair.similarity >= 0.78 and pair.word_error_rate <= 0.35:
+        return
+    # Paths and hashes are heard as many short words. The letters still line up.
+    pair.spelled_out = letters_match(expected_words, actual_words) >= 0.8
+    if pair.spelled_out:
+        return
     if pair.similarity < 0.78:
         pair.issues.append(f"low similarity: {pair.similarity:.2f}")
     if pair.word_error_rate > 0.35:
         pair.issues.append(f"high WER: {pair.word_error_rate:.2f}")
 
 
+def load_profile(voice: str, voices_dir: Path = VOICES_DIR) -> dict:
+    try:
+        return json.loads((voices_dir / f"{voice}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def check_references(pairs: list[Pair], model=None, lang: str | None = None,
+                     voices_dir: Path = VOICES_DIR) -> list[dict[str, object]]:
+    """Measure the reference recording of every voice that had a bad clip."""
+    by_voice: dict[str, list[Pair]] = defaultdict(list)
+    for pair in pairs:
+        by_voice[pair.voice].append(pair)
+
+    rows: list[dict[str, object]] = []
+    for voice, clips in by_voice.items():
+        flagged = [pair for pair in clips if not pair.ok]
+        if not flagged:
+            continue
+        row: dict[str, object] = {"voice": voice, "clips": len(clips), "flagged": len(flagged),
+                                  "leaked_clips": sum(1 for pair in clips if pair.leaked), "notes": []}
+        rows.append(row)
+        notes: list[str] = row["notes"]
+        profile = load_profile(voice, voices_dir)
+        wav = voices_dir / str(profile.get("reference_audio") or f"{voice}-ref.wav")
+        row["reference"] = safe_path(wav)
+        if not wav.is_file():
+            notes.append("reference recording not found")
+            continue
+        older = sum(1 for pair in clips if not pair.missing and pair.audio.stat().st_mtime < wav.stat().st_mtime)
+        if older:
+            notes.append(f"reference replaced after {older} of these clips were made")
+        try:
+            import soundfile
+            from expressive.audio_audit import waveform
+            audio, rate = soundfile.read(str(wav))
+            measured = waveform(audio.mean(axis=1) if audio.ndim > 1 else audio, rate)
+        except Exception as exc:
+            notes.append(f"could not measure the recording: {exc}")
+        else:
+            row["seconds"] = round(measured["duration_seconds"], 1)
+            row["longest_silence"] = round(measured["longest_silence_seconds"], 1)
+            if measured["longest_silence_seconds"] >= 1.5:
+                notes.append(f"{row['longest_silence']}s of silence inside the recording")
+        row["reference_text"] = str(profile.get("reference_text") or "")
+        if not row["reference_text"]:
+            notes.append("profile has no transcript")
+        if model is not None:
+            row["heard"] = transcribe(wav, model, lang)
+            wer = word_error_rate(normalize_words(row["reference_text"]), normalize_words(row["heard"]))
+            row["transcript_error"] = round(wer, 2)
+            if wer > 0.2:
+                notes.append(f"transcript does not match the recording (WER {wer:.2f})")
+    return sorted(rows, key=lambda row: row["flagged"] / row["clips"], reverse=True)
+
+
 def summarize(pairs: list[Pair]) -> dict[str, object]:
     buckets: dict[str, dict[str, int]] = {}
     patterns: dict[str, dict[str, int]] = {}
+    voices: dict[str, dict[str, int]] = {}
 
     def add(target: dict[str, dict[str, int]], key: str, pair: Pair) -> None:
         row = target.setdefault(key, {"total": 0, "ok": 0, "flagged": 0})
@@ -169,6 +358,7 @@ def summarize(pairs: list[Pair]) -> dict[str, object]:
             row["flagged"] += 1
 
     for pair in pairs:
+        add(voices, pair.voice, pair)
         add(buckets, pair.length_bucket or "unknown", pair)
         if pair.patterns:
             for pattern in pair.patterns:
@@ -180,6 +370,7 @@ def summarize(pairs: list[Pair]) -> dict[str, object]:
         "total": len(pairs),
         "ok": sum(1 for pair in pairs if pair.ok),
         "flagged": sum(1 for pair in pairs if not pair.ok),
+        "by_voice": voices,
         "by_length": buckets,
         "by_pattern": patterns,
     }
@@ -198,6 +389,8 @@ def pair_to_json(pair: Pair) -> dict[str, object]:
         "text": safe_path(pair.text_path) if pair.text_path else None,
         "voice": pair.voice,
         "stamp": pair.stamp,
+        "clip": pair.clip,
+        "leaked": pair.leaked,
         "length_bucket": pair.length_bucket,
         "patterns": pair.patterns,
         "similarity": round(pair.similarity, 3) if pair.similarity is not None else None,
@@ -208,13 +401,18 @@ def pair_to_json(pair: Pair) -> dict[str, object]:
     }
 
 
-def render_text(pairs: list[Pair]) -> str:
+def render_text(pairs: list[Pair], references: list[dict[str, object]] | None = None,
+                scope: str = "all days") -> str:
     summary = summarize(pairs)
     lines = [
-        f"archive pairs: {summary['total']} total, {summary['ok']} ok, {summary['flagged']} flagged",
+        f"clips from {scope}: {summary['total']} total, {summary['ok']} ok, {summary['flagged']} flagged",
         "",
-        "by length:",
+        "by voice:",
     ]
+    for name, row in sorted(summary["by_voice"].items()):
+        lines.append(f"  {name}: {row['ok']} ok, {row['flagged']} flagged ({row['total']} total)")
+    lines.append("")
+    lines.append("by length:")
     for name, row in sorted(summary["by_length"].items()):
         lines.append(f"  {name}: {row['ok']} ok, {row['flagged']} flagged ({row['total']} total)")
     lines.append("")
@@ -237,11 +435,30 @@ def render_text(pairs: list[Pair]) -> str:
                 lines.append(f"    expected:   {pair.expected[:120]}")
                 lines.append(f"    transcript: {pair.transcript[:120]}")
 
+    if references:
+        lines.append("")
+        lines.append("reference recordings behind the flagged clips:")
+        for row in references:
+            lines.append(f"  {row['reference']}: {row['flagged']} of {row['clips']} clips flagged, "
+                         f"{row['leaked_clips']} repeating the reference")
+            if "seconds" in row:
+                lines.append(f"    {row['seconds']}s long, longest silence {row['longest_silence']}s")
+            for note in row["notes"]:
+                lines.append(f"    - {note}")
+            if row.get("reference_text"):
+                lines.append(f"    transcript: {str(row['reference_text'])[:120]}")
+            if row.get("heard"):
+                lines.append(f"    heard:      {str(row['heard'])[:120]}")
+
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    when = parser.add_mutually_exclusive_group()
+    when.add_argument("--date", metavar="YYYY-MM-DD", type=date.fromisoformat, help="Check one day instead of the latest")
+    when.add_argument("--all", action="store_true", help="Check the whole archive (slow)")
+    parser.add_argument("--voice", help="Check one voice only")
     parser.add_argument(
         "--archive-dir",
         action="append",
@@ -254,16 +471,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-transcribe",
         action="store_true",
-        help="Only check MP3/TXT pairing and buckets; do not run Whisper.",
+        help="Only check that clips and text pair up; do not run Whisper.",
     )
     args = parser.parse_args(argv)
 
     archive_dirs = args.archive_dir or list(DEFAULT_ARCHIVES)
-    pairs = discover_pairs([path.expanduser().resolve() for path in archive_dirs])
+    archive_dirs = [path.expanduser().resolve() for path in archive_dirs]
+    if args.all:
+        day, scope = None, "all days"
+    else:
+        day = f"{args.date or date.today():%Y%m%d}"
+        if not args.date:
+            day = choose_day(archive_dirs, day)
+        scope = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    pairs = discover_pairs(archive_dirs, day, args.voice)
     if not pairs:
-        print("no archived MP3 files found", file=sys.stderr)
+        print(f"no archived MP3 files found for {scope}", file=sys.stderr)
         return 2
 
+    model = None
+    lang = args.lang or None
     if not args.no_transcribe:
         try:
             from faster_whisper import WhisperModel
@@ -272,18 +499,24 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         print(f"loading whisper {args.model}...", file=sys.stderr)
-        model = WhisperModel(args.model, compute_type="int8")
-        lang = args.lang or None
-        for pair in pairs:
+        model = WhisperModel(args.model, compute_type="int8", cpu_threads=1, num_workers=WORKERS)
+        spoken = {pair.voice: str(load_profile(pair.voice).get("reference_text") or "") for pair in pairs}
+
+        def score(pair: Pair) -> None:
             try:
-                score_pair(pair, model, lang)
+                score_pair(pair, model, lang, spoken[pair.voice])
             except Exception as exc:
                 pair.issues.append(f"transcription error: {exc}")
 
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(score, pairs))
+
+    references = check_references(pairs, model, lang)
     if args.json:
-        print(json.dumps({"summary": summarize(pairs), "pairs": [pair_to_json(p) for p in pairs]}, indent=2))
+        print(json.dumps({"scope": scope, "summary": summarize(pairs), "references": references,
+                          "pairs": [pair_to_json(p) for p in pairs]}, indent=2))
     else:
-        print(render_text(pairs))
+        print(render_text(pairs, references, scope))
 
     return 1 if any(not pair.ok for pair in pairs) else 0
 

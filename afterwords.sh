@@ -1615,7 +1615,7 @@ cmd_help() {
     echo -e "    ${CYAN}trim${NC}               Remove silence gaps from refs (--apply to write, --json)"
     echo -e "    ${CYAN}compare <audio>${NC}    faster-whisper vs parakeet WER comparison (--json)"
     echo -e "    ${CYAN}refine <voice>${NC}     Full QA cycle: qa → compare → trim → re-qa (--quick to skip compare/trim)"
-    echo -e "    ${CYAN}audit${NC}              Voice profile drift check (--archive for TTS archive pairs)"
+    echo -e "    ${CYAN}audit${NC}              Voice profile drift check (--archive checks the latest spoken clips)"
     echo
     echo -e "  ${BOLD}Cloud${NC}"
     echo -e "    ${CYAN}push NAME${NC}         Push a voice to the cloud"
