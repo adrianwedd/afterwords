@@ -115,26 +115,29 @@ def main():
     parser.add_argument('--hermes-root', type=Path, required=True)
     parser.add_argument('--out', type=Path, help='stage into this new directory')
     parser.add_argument('--check', action='store_true', help='verify the installed bridge instead')
-    parser.add_argument('--variant', choices=['auto', 'm5', 'studio'], default='auto')
+    parser.add_argument('--variant', choices=['auto', 'm5', 'studio', 'd8778557'], default='auto')
     args = parser.parse_args()
     if bool(args.out) == args.check:
         parser.error('give exactly one of --out or --check')
     repo = Path(__file__).resolve().parents[1]
     if args.variant == 'auto':
+        # Multiple revisions share the speech/ layout. Select by commit,
+        # never by the presence of files that may have changed upstream.
+        head = subprocess.run(['git', '-C', str(args.hermes_root), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True).stdout.strip()
+        prepared = args.hermes_root / 'preparation.json'
+        if not head and prepared.is_file():
+            head = json.loads(prepared.read_text()).get('installed_base')
         candidates = []
-        for candidate in ('m5', 'studio'):
-            candidate_stem = ('native-command-playback'
-                              + ('-studio' if candidate == 'studio' else ''))
-            candidate_manifest = json.loads(
-                (repo/'hermes/patches'/f'{candidate_stem}.json').read_text())
-            if all((args.hermes_root/rel).is_file()
-                   for rel in candidate_manifest['files']):
-                candidates.append(candidate)
+        for variant in ('m5', 'studio', 'd8778557'):
+            suffix = '' if variant == 'm5' else '-' + variant
+            path = repo/'hermes/patches'/f'native-command-playback{suffix}.json'
+            if json.loads(path.read_text())['installed_base'] == head:
+                candidates.append(variant)
         if len(candidates) != 1:
-            parser.error('cannot select a unique Hermes source layout; '
-                         f'compatible layouts: {candidates or "none"}; give --variant explicitly')
+            parser.error(f'unreviewed Hermes revision: {head or "not-a-git-checkout"}')
         args.variant = candidates[0]
-    stem = 'native-command-playback' + ('-studio' if args.variant == 'studio' else '')
+    stem = 'native-command-playback' + ('' if args.variant == 'm5' else '-' + args.variant)
     manifest = json.loads((repo/'hermes/patches'/f'{stem}.json').read_text())
     patch = repo/'hermes/patches'/f'{stem}.patch'
     helper = repo/'hermes/afterwords_native.py'

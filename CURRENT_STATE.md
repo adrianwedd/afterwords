@@ -65,12 +65,20 @@ permission to clean it.
 - Exactly one fresh QA group was accepted by the configured Telegram CLI path,
   with byte-bound attempt state and logical/per-target success markers. This
   proves local CLI acceptance, not that a human opened or heard the message.
-- M5 remains a separate acceptance surface. On 6 December, the direct
-  Thunderbolt address was unavailable and the current Tailscale node was
-  visible but did not complete an SSH banner. The persistent expressive tunnel
-  was converted to explicit on-demand activation so that this access blocker
-  does not create a retry loop or block Studio maintenance. Studio evidence
-  must not be generalized to M5.
+
+## M5 readback (30 December 2026)
+
+The server was restarted on loopback after the Qwen runaway-generation fix.
+The ready voice inventory matched the pre-restart inventory. Claude and
+Antigravity hooks pointed at the managed runtime. Codex and OpenCode were
+running under launchd and all 18 runtime files matched source. Real Claude
+and Codex replies produced numbered audio and matching text sidecars.
+The existing Python environment and server plist were retained. The optional
+Gemini registration is still manual.
+
+Hermes d8778557 still had five pristine upstream consumers and a different
+helper. The revision 8 patch passed isolated consumer tests. The running
+gateway and its separately installed end hook were left alone.
 
 ## Expressive research lane (maintained on demand, 6 December 2026)
 
@@ -142,8 +150,7 @@ feed items, or overwriting unrelated work.
 
 ## Remaining work
 
-- Complete M5 readback under issue #144 when SSH is actually available. Do not
-  poll or restart the tunnel merely to restate the same blocker.
+- Complete the Hermes installation and real playback acceptance tracked in #144 and #149.
 - Run a new expressive campaign only for a named research question or consumer.
   The infrastructure is available on demand; campaign completion is not grounds
   to abandon it or keep it resident.

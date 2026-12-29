@@ -1,0 +1,34 @@
+{
+  "installed_base": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+  "revision": 8,
+  "verified_at": {
+    "hermes_commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+    "date": "2026-12-30"
+  },
+  "helper": {
+    "path": "afterwords_native.py",
+    "sha256": "5779ca42f17206afd046f0d6b1020c1c374d251a8c022a09521bc7db16fe880c"
+  },
+  "files": {
+    "speech/command_provider.py": {
+      "before_sha256": "aacbaefa4aa672987b3b32cf17904cea465f01cc149a98d7e039d237dcfeed5c",
+      "after_sha256": "e423da88ae629b0085dacde882a976b00d7c56eaf6d684c0ba9a82ec396150a6"
+    },
+    "speech/synthesis/speaker.py": {
+      "before_sha256": "e79ddbcc4674f3cfac21c6245d652c7effe506d737c642790c4aeee907cdbd46",
+      "after_sha256": "8913cbb863ba412bf3c8151d6a49a54e308c88464ec1272f9d8ce683f3c60422"
+    },
+    "hermes_cli/cli_voice_mixin.py": {
+      "before_sha256": "141af6f7df1ecbb95c708ac0ffc5dd9088b63c1845a3e27d9b7d6b6d73467477",
+      "after_sha256": "93b180377fb1e58749667f6a7461cd2566ced2dbeaceda4ae987130d5a44ce23"
+    },
+    "hermes_cli/voice.py": {
+      "before_sha256": "d70ef809abc1783e38580a11a0d67d977dc1e331d707757cf046183365f6c212",
+      "after_sha256": "4b6372b936125894bc3409fd76fcf08f806edaab0eba38c4405ea5b087d281f0"
+    },
+    "gateway/run_turn_persistence.py": {
+      "before_sha256": "adce865cd84ad16d65369f714939e25d618688a96bc917899708705109332a1e",
+      "after_sha256": "691e6a56a801a1c5117a9bd00c7c6075b163fc9d75fbb372fc232547dee5d395"
+    }
+  }
+}
