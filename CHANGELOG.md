@@ -11,6 +11,10 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 - **`AFTERWORDS_BACKENDS` env filter** — comma-separated backend allowlist so launchd can preload only e.g. `qwen3-0.6b` instead of probing every registered backend.
 - **`claude:` and `opencode:` keys in `.afterwords`** — documented and regression-tested. The managed runtime already resolved both. The legacy `~/.claude/hooks/tts-worker.sh` did not: a main Claude conversation there could only use `default:`. It now looks up `claude:` first, so installs still on the legacy hook match the managed runtime.
 
+### Fixed (speech checks)
+
+- **`afterwords audit --archive` works on current replies** — it expected one text file per clip, but a reply is now several numbered clips sharing one text file, so every clip was reported as missing its text. Each clip is now compared with its own part of the reply. It checks today's clips by default (`--date`, `--voice` and `--all` widen or narrow that), flags words leaking in from a voice's reference recording, repeated words and clips that were never saved, and ends with the reference recordings behind the bad clips.
+
 ### Fixed (message feed)
 
 - **The feed job no longer depends on Homebrew's Python link** — `scripts/run-tts-feed.sh` picks a working interpreter, the launchd job is kept as a template that sends nothing until `~/.afterwords` has a `send_to:` line, and `afterwords status` reports a feed job that cannot run.
