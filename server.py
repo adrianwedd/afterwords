@@ -285,8 +285,17 @@ _expressive_http_slots = threading.BoundedSemaphore(4)
 @contextmanager
 def _synthesis_admission(backend_name, cancel_event=None):
     if backend_name != "fish-drama3":
-        with _synth_lock:
+        # A client can time out while another request owns Metal. Skip
+        # abandoned work, but never interrupt a running MLX operation.
+        while not _synth_lock.acquire(timeout=.1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise SynthesisCancelled()
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SynthesisCancelled()
             yield
+        finally:
+            _synth_lock.release()
         return
     if not _expressive_slots.acquire(blocking=False):
         raise TimeoutError("expressive request queue full")
@@ -642,12 +651,12 @@ def _synthesize_audio(text: str, profile: VoiceProfile, lang: str, performance: 
 
 
 async def _synthesize_for_request(request, text, profile, lang, performance):
-    if profile.backend != "fish-drama3":
-        return await run_in_threadpool(_synthesize_audio, text, profile, lang, performance)
-    if not _expressive_http_slots.acquire(blocking=False):
+    expressive = profile.backend == "fish-drama3"
+    if expressive and not _expressive_http_slots.acquire(blocking=False):
         return JSONResponse({"error": "expressive request queue full"}, status_code=503)
     cancelled = threading.Event()
-    task = asyncio.create_task(asyncio.to_thread(
+    run = asyncio.to_thread if expressive else run_in_threadpool
+    task = asyncio.create_task(run(
         _synthesize_audio, text, profile, lang, performance, cancelled))
     try:
         while not task.done():
@@ -664,7 +673,8 @@ async def _synthesize_for_request(request, text, profile, lang, performance):
                 # Retain ownership until the socket closes and the MLX lock is freed.
                 await asyncio.shield(task)
         finally:
-            _expressive_http_slots.release()
+            if expressive:
+                _expressive_http_slots.release()
 
 
 @app.get("/synthesize")
