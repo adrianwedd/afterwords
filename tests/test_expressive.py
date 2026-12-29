@@ -295,7 +295,8 @@ def test_adapter_cancellation_closes_real_socket_without_fallback(tmp_path, monk
             connection.close();listener.close()
 
 
-def test_http_disconnect_waits_for_adapter_cancellation(monkeypatch):
+@pytest.mark.parametrize('backend', ['fish-drama3', 'qwen3-0.6b'])
+def test_http_disconnect_waits_for_adapter_cancellation(monkeypatch, backend):
     import threading
     import server
     from expressive.transport import SynthesisCancelled
@@ -308,14 +309,15 @@ def test_http_disconnect_waits_for_adapter_cancellation(monkeypatch):
     class Disconnected:
         async def is_disconnected(self): return True
     response = asyncio.run(server._synthesize_for_request(
-        Disconnected(), 'Hello.', SimpleNamespace(backend='fish-drama3'), 'en', None))
+        Disconnected(), 'Hello.', SimpleNamespace(backend=backend), 'en', None))
     assert response.status_code == 499
     assert stopped.is_set()
 
 
 @pytest.mark.parametrize('method', ['GET', 'POST'])
 @pytest.mark.parametrize('authenticated', [False, True])
-def test_disconnect_through_real_http_middleware(monkeypatch, method, authenticated):
+@pytest.mark.parametrize('backend', ['fish-drama3', 'qwen3-0.6b'])
+def test_disconnect_through_real_http_middleware(monkeypatch, method, authenticated, backend):
     import threading
     import server
     started = threading.Event()
@@ -329,7 +331,7 @@ def test_disconnect_through_real_http_middleware(monkeypatch, method, authentica
     monkeypatch.setattr(server, '_ready', SimpleNamespace(is_set=lambda: True))
     monkeypatch.setattr(server, '_clone_enabled', True)
     monkeypatch.setattr(server, '_require_expressive_auth', authenticated)
-    monkeypatch.setattr(server, '_resolve_voice', lambda name, **kw: SimpleNamespace(backend='fish-drama3'))
+    monkeypatch.setattr(server, '_resolve_voice', lambda name, **kw: SimpleNamespace(backend=backend))
     async def run():
         incoming = asyncio.Queue()
         body = json.dumps({'text': 'Hello.', 'voice': 'test'}).encode() if method == 'POST' else b''
@@ -349,14 +351,15 @@ def test_disconnect_through_real_http_middleware(monkeypatch, method, authentica
     assert stopped.is_set(), 'middleware must deliver disconnect to the synthesis owner'
 
 
-def test_cancel_during_main_queue_wait_does_not_take_active_lock():
+@pytest.mark.parametrize('backend', ['fish-drama3', 'qwen3-0.6b'])
+def test_cancel_during_main_queue_wait_does_not_take_active_lock(backend):
     import concurrent.futures
     import threading
     import server
     from expressive.transport import SynthesisCancelled
     cancelled = threading.Event()
     def queued():
-        with server._synthesis_admission('fish-drama3', cancelled):
+        with server._synthesis_admission(backend, cancelled):
             pytest.fail('cancelled request entered synthesis')
     with server._synth_lock:
         with concurrent.futures.ThreadPoolExecutor() as executor:
@@ -418,3 +421,15 @@ def test_http_admission_rejects_before_thread_submission(monkeypatch):
         None, 'Hello.', SimpleNamespace(backend='fish-drama3'), 'en', None))
     assert result.status_code == 503
     worker.assert_not_called()
+
+
+def test_cancel_before_admission_does_not_enter_free_metal_slot():
+    import threading
+    import server
+    from expressive.transport import SynthesisCancelled
+    cancelled = threading.Event()
+    cancelled.set()
+    with pytest.raises(SynthesisCancelled):
+        with server._synthesis_admission('qwen3-0.6b', cancelled):
+            pytest.fail('abandoned request took a free slot')
+    assert not server._synth_lock.locked()

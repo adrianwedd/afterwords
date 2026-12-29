@@ -233,12 +233,14 @@ print(json.dumps({
     done < <([ -f "$CHUNK_SCRIPT" ] && python3 "$CHUNK_SCRIPT" <<< "$TEXT" 2>/dev/null \
              || printf '%s\n' "$TEXT")
 
+    # Includes time queued behind another Metal request. A slow 400-character
+    # chunk took 176 seconds on a busy M5. Keep a finite transport deadline.
     synth_chunk() {
         local out="$1" text="$2"
         if [ -n "${VOICE:-}" ]; then
-            curl -s --max-time 60 -G                 --data-urlencode "text=${text}"                 --data-urlencode "voice=${VOICE}"                 -o "$out" "$TTS_URL" 2>/dev/null || true
+            curl -s --max-time 240 -G                 --data-urlencode "text=${text}"                 --data-urlencode "voice=${VOICE}"                 -o "$out" "$TTS_URL" 2>/dev/null || true
         else
-            curl -s --max-time 60 -G                 --data-urlencode "text=${text}"                 -o "$out" "$TTS_URL" 2>/dev/null || true
+            curl -s --max-time 240 -G                 --data-urlencode "text=${text}"                 -o "$out" "$TTS_URL" 2>/dev/null || true
         fi
     }
 
