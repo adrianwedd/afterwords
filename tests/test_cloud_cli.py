@@ -68,7 +68,7 @@ def make_wav(frames: int = 800) -> str:
 
 
 CLOUD_WAV = make_wav()
-LOCAL_WAV = make_wav(400).encode("latin-1")  # differs from CLOUD_WAV, so a swap shows
+LOCAL_WAV = make_wav(40000).encode("latin-1")  # differs from CLOUD_WAV, so a swap shows
 
 BSD_HEAD = """\
 #!/bin/bash
@@ -220,12 +220,31 @@ def test_voices_cloud_lists_cloud_voices(cloud):
 
 
 @pytest.mark.parametrize("body", ["", "{}", "<html>", '{"voice_id": null}', '{"voice_id": " "}'])
-def test_push_keeps_the_old_id_when_the_reply_has_none(cloud, body):
-    profile = add_voice(cloud.voices, "picard", cloud_voice_id="old-id")
+def test_push_reports_missing_id_in_success_reply(cloud, body):
+    profile = add_voice(cloud.voices, "picard")
     result, _ = cloud("push", "picard", status=201, body=body, stdin="y\n")
 
     assert result.returncode == 1
-    assert json.loads(profile.read_text())["cloud_voice_id"] == "old-id"
+    assert "no voice ID" in result.stdout
+    assert "cloud_voice_id" not in json.loads(profile.read_text())
+
+
+def test_push_refuses_duplicate_before_consent(cloud):
+    profile = add_voice(cloud.voices, "picard", cloud_voice_id="old-id")
+    before = profile.read_bytes()
+    result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+    assert result.returncode == 1 and not calls
+    assert "already has" in result.stdout and "[y/N]" not in result.stdout
+    assert profile.read_bytes() == before
+
+
+@pytest.mark.parametrize("frames", [39999, 480001])
+def test_push_refuses_out_of_range_duration_before_consent(cloud, frames):
+    add_voice(cloud.voices, "picard")
+    (cloud.voices / "picard-ref.wav").write_bytes(make_wav(frames).encode("latin-1"))
+    result, calls = cloud("push", "picard", status=201, body={"voice_id": VOICE_ID}, stdin="y\n")
+    assert result.returncode == 1 and not calls
+    assert "5 and 60 seconds" in result.stdout and "[y/N]" not in result.stdout
 
 
 def test_push_sends_the_voice_language(cloud):
@@ -392,7 +411,7 @@ def test_push_with_real_curl_sends_the_approved_recording(tmp_path, name):
     voices.mkdir()
     text = 'Line one; "quoted".\nLine two, caf\u00e9.'
     profile = add_voice(voices, name, reference_text=text, family="crew", lang="fr")
-    recording = CLOUD_WAV.encode("latin-1")
+    recording = LOCAL_WAV
     (voices / f"{name}-ref.wav").write_bytes(recording)
     for decoy in ("a", "semi"):
         (voices / decoy).write_bytes(b"NOT APPROVED")
