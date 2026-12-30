@@ -17,6 +17,8 @@ import sys
 import time
 from types import SimpleNamespace
 
+# Isolated Python and runpy do not add the script directory to sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hermes_runtime import use_installed_python
 
 
