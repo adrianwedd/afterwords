@@ -7,8 +7,8 @@ Three modes run against the staged revision with the live Hermes runtime behind 
     muted        real synthesis, no playback (the automatic mute flag wins)
     stale-lease  real synthesis, real playback after clearing a lease whose holder is gone
 
-An *occupied* lease suppresses playback too, but by design that waits for the shim's lease
-timeout, so it stays a unit-level assertion in the test suite rather than a slow receipt.
+This probes the whole-file fallback. The separate sentence pipeline tests cover
+long contention, cancellation and mute during a wait.
 
 Each mode records synthesis, whether playback was invoked, whether the player succeeded, and
 whether the shared lease survived. Nothing here claims acoustic acceptance: a successful
@@ -19,8 +19,9 @@ import hashlib
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
+
+from hermes_runtime import installed_runtime
 
 CHILD = r'''
 import json, os, sys
@@ -98,11 +99,11 @@ def main():
     staged_manifest = json.loads(manifest_path.read_text())
     canonical_path, manifest = canonical_manifest(staged_manifest, args.hermes_root)
     patched = verify_installed(args.staged, args.hermes_root, manifest)
+    runtime = installed_runtime(args.hermes_root)
+    if not runtime:
+        parser.error('Hermes installation facts not found for this checkout')
+    python, site_packages = runtime
     args.out.mkdir(parents=True, mode=0o700)
-    site_packages = next(iter(sorted(
-        (Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
-    if site_packages is None:
-        parser.error('installed Hermes runtime site-packages not found')
     driver = args.out/'child.py'
     driver.write_text(CHILD)
     rows = []
@@ -118,14 +119,20 @@ def main():
         env = {**os.environ, 'AFTERWORDS_PLAY_LOCK': str(lock),
                'AFTERWORDS_PLAY_PID': str(pid), 'AFTERWORDS_MUTE_FILE': str(mute)}
         row_path = lease/'row.json'
-        done = subprocess.run([sys.executable, '-I', str(driver),
+        done = subprocess.run([str(python), '-I', str(driver),
                                str(args.hermes_root), str(site_packages), mode,
                                str(row_path), args.text], env=env, capture_output=True, text=True)
         if done.returncode != 0:
             raise SystemExit(f'{mode}: {done.stderr.strip()}')
-        rows.append(json.loads(row_path.read_text()))
+        row = json.loads(row_path.read_text())
+        expected = mode != 'muted'
+        if (row['playback_calls'] != int(expected) or row['player_success'] != expected
+                or row['lease_present_after'] or row['lock_held_before'] != (mode == 'stale-lease')):
+            raise SystemExit(f'{mode}: playback invariant failed: {row}')
+        rows.append(row)
     receipt = {
         'status': 'playback_invariants_observed_not_acoustic_acceptance',
+        'interpreter': str(python),
         'hermes_commit': manifest.get('installed_base'),
         'manifest_revision': manifest.get('revision'),
         'canonical_manifest': str(canonical_path.relative_to(Path(__file__).resolve().parents[1])),
@@ -136,7 +143,7 @@ def main():
         'modes': rows,
         'acoustic_acceptance': False,
         'notes': ['player_success means the system player exited 0, not that anyone heard it',
-                  'an occupied lease suppresses playback by design and is asserted in the test suite'],
+                  'whole-file fallback only; sentence contention is tested separately'],
     }
     (args.out/'receipt.json').write_text(json.dumps(receipt, indent=2)+'\n')
     print(json.dumps(receipt, indent=2))

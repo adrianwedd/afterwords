@@ -85,7 +85,7 @@ explicit local compatibility dependency, not an upstream Hermes release claim.
 Applying it is part of the final runtime approval, not preparation.
 
 The preparer selects the manifest by full Hermes commit. The original M5
-manifest covers ae2a81c, Studio covers a6d60eda and revision 8 covers
+manifest covers ae2a81c, Studio covers a6d60eda and the latest M5 layout covers
 d8778557. The latter two share a directory layout. Each file must still match
 a recognised hash. A prepared copy outside Git must carry the exact canonical
 manifest and matching files.
@@ -94,3 +94,20 @@ Revision 8 covers the synchronous command provider, both CLI fallbacks, the
 macOS temporary WAV playback path and the gateway response passed to the end
 hook. It preserves the upstream failure callback and reported artifact path.
 Staging and running isolated playback tests leave the live gateway untouched.
+
+## Revision 9
+
+The synchronous sentence worker keeps its place in Hermes' existing FIFO
+while another process owns playback. It retains the audio file until the
+lock becomes available, mute takes effect or the reply is cancelled. The
+worker checks the stop event again after acquiring the lock. Whole-file
+fallbacks without a cancellation event keep their bounded wait.
+
+Re-stage and install the helper and matching speaker together. Restart the
+affected consumers when idle. An earlier installation does not update itself
+when the Afterwords repository changes.
+
+The verification scripts select the environment recorded in the checkout's
+Hermes package manager facts. A missing or broken selected environment must
+be investigated before accepting a playback receipt. The sentence and
+gateway probes also support explicitly provisioned unmanaged checkouts.

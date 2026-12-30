@@ -62,7 +62,7 @@
 +            raw = _afterwords_bridge().native_synthesis(_origin().text_to_speech_tool, text=cleaned, output_path=tmp_path)
 @@ -192 +216 @@
 -                    play_audio_file(tmp_path)
-+                    _afterwords_bridge().native_playback(play_audio_file, tmp_path)
++                    _afterwords_bridge().native_playback(play_audio_file, tmp_path, stop_event=self._stop, timeout=None)
 --- a/hermes_cli/cli_voice_mixin.py
 +++ b/hermes_cli/cli_voice_mixin.py
 @@ -19,0 +20,24 @@

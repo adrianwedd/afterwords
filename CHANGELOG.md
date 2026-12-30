@@ -4,6 +4,13 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-30
+
+### Fixed
+
+- Hermes native sentence playback now waits for the shared speaker beyond 60 seconds and keeps sentences in order. Cancelling the reply or muting while queued stops waiting. Install [bridge revision 9](hermes/patches/README.md) to pick up the fix for [#170](https://github.com/adrianwedd/afterwords/issues/170).
+- Hermes checks use the environment recorded for the checkout. The playback verifier now fails when the player, mute or lock cleanup result is wrong.
+
 ## [1.1.0] — 2026-12-30
 
 ### Highlights

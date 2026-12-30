@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Capture a real configured Hermes command-TTS sentence route without speaker playback.
 
-Run inside the installed Hermes Python environment with HERMES_HOME explicitly
-set. Fixed text checks the configured sentence route. --agent-prompt generates a real
+Set HERMES_HOME to the intended profile. The probe selects the committed
+Hermes environment when installation facts are present. Fixed text checks the configured sentence route. --agent-prompt generates a real
 reply and observes its post-LLM ownership hook. Neither mode certifies audibility
 or acting; physical playback is captured and the automatic mute flag is preserved.
 """
@@ -22,6 +22,8 @@ import threading
 import time
 import wave
 
+from hermes_runtime import use_installed_python
+
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -34,6 +36,7 @@ def main():
     a=p.parse_args()
     if a.out.exists():p.error('preserve previous attempts; output exists')
     if not 1 <= a.deadline <= 600:p.error('deadline must be 1–600 seconds')
+    use_installed_python(a.hermes_root)
     if a.agent_prompt and not a.worker:
         child=subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
                                 *sys.argv[1:], '--worker'], start_new_session=True)

@@ -187,7 +187,7 @@ diff --git a/tools/tts_tool_speaker.py b/tools/tts_tool_speaker.py
                  if tmp_path and not self._stop.is_set() and os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 0:
                      from tools.voice_mode import play_audio_file
 -                    play_audio_file(tmp_path)
-+                    _afterwords_bridge().native_playback(play_audio_file, tmp_path)
++                    _afterwords_bridge().native_playback(play_audio_file, tmp_path, stop_event=self._stop, timeout=None)
              except Exception as exc:
                  logger.warning("Sync per-sentence TTS failed: %s", exc)
              finally:

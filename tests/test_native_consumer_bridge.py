@@ -13,6 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from scripts.hermes_runtime import installed_runtime
+
 REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('afterwords_native', REPO/'hermes/afterwords_native.py')
 bridge = importlib.util.module_from_spec(spec)
@@ -197,13 +199,13 @@ def test_playback_verifier_refuses_self_authored_manifest(tmp_path):
     assert not (tmp_path/'receipt').exists()
 
 
-@pytest.mark.parametrize('mode', ['audible', 'muted', 'occupied'])
+@pytest.mark.parametrize('mode', ['audible', 'muted', 'occupied', 'cancel', 'mute_wait'])
 def test_staged_installed_sentence_consumer(tmp_path, mode):
     root = _reviewed_source(tmp_path)
-    py = next(iter(sorted((Path.home()/'.hermes/tools').glob('python-3.*/bin/python3'))), None)
-    sp = next(iter(sorted((Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
-    if not (py and sp and root.is_dir()):
+    runtime = installed_runtime(INSTALLED)
+    if not runtime:
         pytest.skip('installed Hermes runtime unavailable')
+    py, sp = runtime
     staged = tmp_path/'staged'
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
@@ -238,14 +240,14 @@ directory = Path(directory)
 lock, pid, mute = directory/'lock', directory/'pid', directory/'mute'
 os.environ.update(AFTERWORDS_PLAY_LOCK=str(lock), AFTERWORDS_PLAY_PID=str(pid), AFTERWORDS_MUTE_FILE=str(mute))
 if mode == 'muted': mute.touch()
-if mode == 'occupied':
+if mode in ('occupied', 'cancel', 'mute_wait'):
     lock.mkdir(); pid.write_text(str(os.getpid()))
 plays=[]; calls=[]
 def tool(**kwargs):
     calls.append(bridge.command_environment())
     result=provider.run_command_provider('printf \'%s:%s\' \"$AFTERWORDS_TTS_CALLER\" \"$HERMES_SESSION_SOURCE\"', timeout=5)
     assert result.returncode==0 and result.stdout=='native:cli', result.stderr
-    path=Path(kwargs['output_path']); path.write_bytes(b'captured speech artifact')
+    path=Path(kwargs['output_path']); path.write_text(kwargs['text'])
     return json.dumps({'success':True, 'file_path':str(path)})
 def play(path):
     assert lock.is_dir() and pid.read_text().split()[0]==str(os.getpid())
@@ -253,23 +255,41 @@ def play(path):
     return True
 speaker._origin=lambda:SimpleNamespace(text_to_speech_tool=tool)
 voice_mode.play_audio_file=play
-original=bridge.native_playback
-bridge.native_playback=lambda function,path:original(function,path,timeout=.1)
-pipeline=speaker._SyncSentencePipeline(threading.Event(), **({"failed": speaker._FailureNotice(None)} if hasattr(speaker, "_FailureNotice") else {}))
-pipeline.speak('First captured sentence.')
-pipeline.speak('Second captured sentence.')
+stop = threading.Event()
+# Advance the lease clock past the old deadline while a live owner holds it.
+# Trigger release, mute or cancellation only after a second contention poll.
+polls = []
+def wait(seconds):
+    polls.append(seconds)
+    if len(polls) == 2:
+        assert not plays
+        if mode == 'occupied':
+            pid.unlink()
+            lock.rmdir()
+        elif mode == 'cancel':
+            stop.set()
+        elif mode == 'mute_wait':
+            mute.touch()
+    assert len(polls) <= 3
+bridge.time = SimpleNamespace(monotonic=lambda: 61 * len(polls), sleep=wait)
+pipeline=speaker._SyncSentencePipeline(stop, **({"failed": speaker._FailureNotice(None)} if hasattr(speaker, "_FailureNotice") else {}))
+sentences=['First captured sentence.', 'Second captured sentence.']
+for sentence in sentences:
+    pipeline.speak(sentence)
 pipeline.close()
-assert len(calls)==2 and all(row.get('AFTERWORDS_TTS_CALLER')=='native' for row in calls)
-assert len(plays)==(2 if mode=='audible' else 0)
+assert all(row.get('AFTERWORDS_TTS_CALLER')=='native' for row in calls)
+assert len(calls) in ((1, 2) if mode == 'cancel' else (2,))
+assert plays == (sentences if mode in ('audible', 'occupied') else [])
 assert bridge.command_environment()=={}
-assert lock.exists()==(mode=='occupied')
-assert pid.exists()==(mode=='occupied')
+assert lock.exists()==pid.exists()==(mode in ('cancel', 'mute_wait'))
+if mode in ('cancel', 'mute_wait'):
+    assert pid.read_text() == str(os.getpid())
 print(json.dumps({'mode':mode,'syntheses':len(calls),'playback_calls':len(plays),'external_messages_sent':0}))
 ''')
     result = subprocess.run([str(py), '-I', str(driver), str(INSTALLED), str(sp), str(staged), str(tmp_path), mode],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout.splitlines()[-1])['playback_calls'] == (2 if mode=='audible' else 0)
+    assert json.loads(result.stdout.splitlines()[-1])['playback_calls'] == (2 if mode in ('audible','occupied') else 0)
 
 
 @pytest.mark.parametrize('variant', ['m5', 'studio', 'd8778557'])
@@ -386,10 +406,10 @@ print(json.dumps(calls))
 
 def _guard_probe(tmp_path, mode):
     root = _reviewed_source(tmp_path)
-    py = next(iter(sorted((Path.home()/'.hermes/tools').glob('python-3.*/bin/python3'))), None)
-    sp = next(iter(sorted((Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
-    if not (py and sp and root.is_dir()):
+    runtime = installed_runtime(INSTALLED)
+    if not runtime:
         pytest.skip('installed Hermes runtime unavailable')
+    py, sp = runtime
     staged = tmp_path/'staged'
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
@@ -454,10 +474,10 @@ print(json.dumps(calls))
 def test_sentence_pipeline_never_plays_without_the_bridge(tmp_path):
     """The pipeline swallows into a log line upstream; the invariant is that it must not play."""
     root = _reviewed_source(tmp_path)
-    py = next(iter(sorted((Path.home()/'.hermes/tools').glob('python-3.*/bin/python3'))), None)
-    sp = next(iter(sorted((Path.home()/'.hermes/installs').glob('*/environments/*/venv/lib/python3.*/site-packages'))), None)
-    if not (py and sp and root.is_dir()):
+    runtime = installed_runtime(INSTALLED)
+    if not runtime:
         pytest.skip('installed Hermes runtime unavailable')
+    py, sp = runtime
     staged = tmp_path/'staged'
     subprocess.run([sys.executable, str(REPO/'scripts/prepare-hermes-native.py'),
                     '--hermes-root', str(root), '--out', str(staged)], check=True, capture_output=True)
@@ -519,3 +539,53 @@ def test_check_reports_current_superseded_and_changed(tmp_path):
                                  '--hermes-root', str(root), '--check'], capture_output=True, text=True)
     states = set(json.loads(superseded.stdout)['files'].values())
     assert states <= {'current', 'superseded', 'pristine'}, states
+
+
+@pytest.mark.parametrize('action', ['release', 'cancel', 'mute'])
+def test_waiting_sentence_survives_deadline_or_stops(tmp_path, monkeypatch, action):
+    lock, pid, mute = (tmp_path/name for name in ('lock', 'pid', 'mute'))
+    lock.mkdir()
+    holder = str(os.getpid())
+    pid.write_text(holder)
+    stop = threading.Event()
+    polls, plays = [], []
+
+    def advance(_):
+        polls.append(True)
+        assert not plays and len(polls) <= 3
+        if len(polls) == 2:
+            if action == 'release':
+                pid.unlink()
+                lock.rmdir()
+            elif action == 'cancel':
+                stop.set()
+            else:
+                mute.touch()
+
+    clock = types.SimpleNamespace(monotonic=lambda: 61 * len(polls), sleep=advance)
+    monkeypatch.setattr(bridge, 'time', clock)
+    bridge.native_playback(plays.append, 'first', timeout=None, stop_event=stop,
+                           lock=lock, pid=pid, mute=mute)
+    assert len(polls) == 2
+    assert plays == (['first'] if action == 'release' else [])
+    assert lock.exists() == pid.exists() == (action != 'release')
+    if pid.exists():
+        assert pid.read_text() == holder
+
+
+def test_runtime_uses_committed_environment_not_directory_order(tmp_path):
+    import hashlib
+    root = tmp_path/'checkout'
+    store = tmp_path/'installs'/hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16]
+    for name in ['aaa', 'current', 'zzz']:
+        env = store/'environments'/name/'venv'
+        (env/'bin').mkdir(parents=True)
+        (env/'bin/python').symlink_to(sys.executable)
+        (env/'lib/python3.14/site-packages').mkdir(parents=True)
+    assert installed_runtime(root, tmp_path) is None
+    active = store/'environments/current/venv'
+    (store/'facts.json').write_text(json.dumps({'packages': {'venv': {'environment': str(active)}}}))
+    assert installed_runtime(root, tmp_path) == (active/'bin/python', active/'lib/python3.14/site-packages')
+    (active/'bin/python').unlink()
+    with pytest.raises(ValueError, match='Incomplete'):
+        installed_runtime(root, tmp_path)

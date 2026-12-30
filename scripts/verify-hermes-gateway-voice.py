@@ -17,6 +17,8 @@ import sys
 import time
 from types import SimpleNamespace
 
+from hermes_runtime import use_installed_python
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -26,6 +28,7 @@ def main():
     args = parser.parse_args()
     if args.out.exists():
         parser.error('preserve prior attempts; output exists')
+    use_installed_python(args.hermes_root)
     home = Path(os.environ.get('HERMES_HOME', ''))
     if not home.is_absolute() or not (home / 'config.yaml').is_file():
         parser.error('set HERMES_HOME to the existing profile')
