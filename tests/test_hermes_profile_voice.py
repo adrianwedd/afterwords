@@ -273,12 +273,10 @@ HERMES_SRC = Path.home() / ".hermes" / "hermes-agent"
 
 def _hermes_runtime() -> tuple[Path, Path] | None:
     """(interpreter, site-packages) the running gateways use, if installed."""
-    py = next(iter(sorted((Path.home() / ".hermes" / "tools").glob("python-3.*/bin/python3"))), None)
-    sp = next(iter(sorted((Path.home() / ".hermes" / "installs").glob(
-        "*/environments/*/venv/lib/python3.*/site-packages"))), None)
-    if not (py and sp and (HERMES_SRC / "tools" / "tts_tool.py").is_file()):
-        return None
-    return py, sp
+    from scripts.hermes_runtime import installed_runtime
+    if (HERMES_SRC / "tools" / "tts_tool.py").is_file():
+        return installed_runtime(HERMES_SRC)
+    return None
 
 
 # One fresh interpreter per call = a gateway (re)start: config is read from the

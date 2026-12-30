@@ -128,7 +128,7 @@ index f603b33..f3f88e3 100644
 +                _origin().text_to_speech_tool, text=cleaned, output_path=tmp_path)
 @@ -151 +174 @@ class _SyncSentencePipeline:
 -                    play_audio_file(tmp_path)
-+                    _afterwords_bridge().native_playback(play_audio_file, tmp_path)
++                    _afterwords_bridge().native_playback(play_audio_file, tmp_path, stop_event=self._stop, timeout=None)
 diff --git a/gateway/run_turn_persistence.py b/gateway/run_turn_persistence.py
 index c3e0721..631428b 100644
 --- a/gateway/run_turn_persistence.py

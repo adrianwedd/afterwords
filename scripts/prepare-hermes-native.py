@@ -58,6 +58,12 @@ def base_from_installed(root, rel, hashes, patch):
     digest = hashlib.sha256(installed).hexdigest()
     if digest == hashes['before_sha256']:
         return installed
+    if digest == hashes.get('pre_wait_sha256'):
+        # Reconstruct the current speaker from the exact pre-wait revision
+        # before reverse applying. Both intermediate and base hashes must match.
+        call = b'                    _afterwords_bridge().native_playback(play_audio_file, tmp_path)'
+        installed = installed.replace(call, call[:-1] + b', stop_event=self._stop, timeout=None)')
+        digest = hashlib.sha256(installed).hexdigest()
     if digest not in (hashes['after_sha256'], hashes.get('previous_after_sha256')):
         return None
     with tempfile.TemporaryDirectory() as tmp:
@@ -79,6 +85,7 @@ def resolve_base(root, rel, hashes, patch, parser):
     live_digest = sha256(installed_path)
     recognised = {
         hashes['before_sha256'], hashes['after_sha256'], hashes.get('previous_after_sha256'),
+        hashes.get('pre_wait_sha256'),
     }
     if live_digest not in recognised:
         parser.error(f'installed source changed: {rel}; preserve the live edit and rebase explicitly')
@@ -155,7 +162,7 @@ def main():
             state = ('current' if digest == hashes['after_sha256'] else
                      'missing' if digest is None else
                      'pristine' if digest == hashes['before_sha256'] else
-                     'superseded' if digest == hashes.get('previous_after_sha256') else
+                     'superseded' if digest in (hashes.get('previous_after_sha256'), hashes.get('pre_wait_sha256')) else
                      'changed')
             report['files'][rel] = state
             if state != 'current':

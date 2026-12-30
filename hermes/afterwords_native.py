@@ -49,16 +49,24 @@ def command_environment():
 
 
 @contextmanager
-def playback_lease(*, mute=None, lock=None, pid=None, timeout=60):
+def playback_lease(*, mute=None, lock=None, pid=None, timeout=60, stop_event=None):
     mute = Path(mute or os.environ.get('AFTERWORDS_MUTE_FILE', '/tmp/afterwords-muted'))
     lock = Path(lock or os.environ.get('AFTERWORDS_PLAY_LOCK', '/tmp/afterwords-play.lock'))
     pid = Path(pid or os.environ.get('AFTERWORDS_PLAY_PID', '/tmp/afterwords-play.pid'))
-    deadline = time.monotonic() + timeout
+    # The FIFO sentence worker retains its artifact while queued. Other
+    # callers without a cancellation signal keep the bounded wait.
+    if timeout is None and stop_event is None:
+        raise ValueError("unbounded playback requires a cancellation event")
+    deadline = float('inf') if timeout is None else time.monotonic() + timeout
+
+    def cancelled():
+        return mute.exists() or (stop_event is not None and stop_event.is_set())
+
     owned = False
     owned_identity = None
     owner_record = ''
     try:
-        while not mute.exists():
+        while not cancelled():
             try:
                 lock.mkdir()
                 acquired = lock.stat()
@@ -119,7 +127,7 @@ def playback_lease(*, mute=None, lock=None, pid=None, timeout=60):
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(.05)
-        yield owned and not mute.exists()
+        yield owned and not cancelled()
     finally:
         if owned:
             try:

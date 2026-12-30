@@ -1,13 +1,13 @@
 {
   "installed_base": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
-  "revision": 8,
+  "revision": 9,
   "verified_at": {
     "hermes_commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
     "date": "2026-12-30"
   },
   "helper": {
     "path": "afterwords_native.py",
-    "sha256": "5779ca42f17206afd046f0d6b1020c1c374d251a8c022a09521bc7db16fe880c"
+    "sha256": "476c4f0f6f12ac6347fef7bb5c0c9135c34e9ccdcf1370fc33551a4e879bd681"
   },
   "files": {
     "speech/command_provider.py": {
@@ -16,7 +16,8 @@
     },
     "speech/synthesis/speaker.py": {
       "before_sha256": "e79ddbcc4674f3cfac21c6245d652c7effe506d737c642790c4aeee907cdbd46",
-      "after_sha256": "8913cbb863ba412bf3c8151d6a49a54e308c88464ec1272f9d8ce683f3c60422"
+      "after_sha256": "9a5be5968a4e1a06ff20c4dcfb94855ee71b8bbf40b04696dc10f5b9fb34438c",
+      "pre_wait_sha256": "8913cbb863ba412bf3c8151d6a49a54e308c88464ec1272f9d8ce683f3c60422"
     },
     "hermes_cli/cli_voice_mixin.py": {
       "before_sha256": "141af6f7df1ecbb95c708ac0ffc5dd9088b63c1845a3e27d9b7d6b6d73467477",

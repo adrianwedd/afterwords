@@ -40,3 +40,10 @@ def test_existing_attempt_is_preserved(tmp_path):
     )
     assert result.returncode == 2
     assert receipt.read_text() == '{"status":"prior failure"}'
+
+
+def test_hermes_probes_load_in_isolated_python():
+    for name in ('gateway-voice', 'playback-invariants', 'sentence-route'):
+        probe = SCRIPT.with_name(f'verify-hermes-{name}.py')
+        subprocess.run([sys.executable, '-I', str(probe), '--help'],
+                       check=True, capture_output=True, timeout=10)
