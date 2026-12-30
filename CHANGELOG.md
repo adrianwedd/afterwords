@@ -11,7 +11,7 @@ All notable changes to Afterwords. Format follows [Keep a Changelog](https://kee
 - Claude Code, Codex, Antigravity and OpenCode share a durable speech queue. Run `afterwords integrations` to check the installed hooks and watchers.
 - Queued synthesis requests are discarded when their clients disconnect. A running generation keeps exclusive access to Metal until it finishes. The managed worker now allows 240 seconds for synthesis.
 - Qwen detects runaway generation. Restart the server after upgrading to load the fix.
-- The optional Hermes native bridge supports revision `d8778557` and honours the shared playback lock and mute setting.
+- The optional Hermes native bridge supports revision `d8778557` and honours the shared playback lock and mute setting. If another speaker holds the lock for over 60 seconds, Hermes can skip a sentence ([#170](https://github.com/adrianwedd/afterwords/issues/170)).
 
 ### Added
 

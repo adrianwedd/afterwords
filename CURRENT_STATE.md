@@ -76,9 +76,21 @@ and Codex replies produced numbered audio and matching text sidecars.
 The existing Python environment and server plist were retained. The optional
 Gemini registration is still manual.
 
-Hermes d8778557 still had five pristine upstream consumers and a different
-helper. The revision 8 patch passed isolated consumer tests. The running
-gateway and its separately installed end hook were left alone.
+Hermes d8778557 now has bridge revision 8 and the local-only end hook.
+After an idle restart the replacement gateway loaded the hook and served
+the same 35 profiles. All five consumer files and the helper matched the
+manifest. The installed hook archived one isolated local response and
+skipped CLI, empty and messaging platform events.
+
+With the shared lock free, both test sentences reached native playback
+capture exactly once. The normal and stale-lock probes returned player
+success and the muted probe made zero player calls. These checks used the
+active Hermes environment recorded in its installation facts. The stock
+verifier can select an older environment when several are installed.
+
+A Codex worker held the lock beyond the native 60-second deadline during
+the first probe. Only one of two synthesised sentences reached playback
+capture. See [#170](https://github.com/adrianwedd/afterwords/issues/170).
 
 ## Expressive research lane (maintained on demand, 6 December 2026)
 
